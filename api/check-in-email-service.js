@@ -30,11 +30,11 @@ export function configuredEmailCampaigns(raceId, env = process.env) {
 }
 function configFingerprint(config, env) {
   const mail = emailConfiguration(env);
-  return hash(JSON.stringify({ config, from: mail.from, replyTo: mail.replyTo, template: CHECK_IN_EMAIL_TEMPLATE_VERSION }));
+  return hash(JSON.stringify({ config, provider: mail.provider, from: mail.from, replyTo: mail.replyTo, template: CHECK_IN_EMAIL_TEMPLATE_VERSION }));
 }
 function senderFingerprint(env) {
   const mail = emailConfiguration(env);
-  return hash(JSON.stringify([mail.from, mail.replyTo, CHECK_IN_EMAIL_TEMPLATE_VERSION]));
+  return hash(JSON.stringify([mail.provider, mail.from, mail.replyTo, CHECK_IN_EMAIL_TEMPLATE_VERSION]));
 }
 function assertConfigured(env) {
   const reasons = emailConfiguration(env).blockingReasons;
@@ -79,9 +79,10 @@ export async function emailDashboard({ race, runtime, snapshot, env = process.en
   const campaigns = [];
   for (const config of configuredEmailCampaigns(race.id, env)) {
     const saved = runtime ? await runtime.get(CAMPAIGNS, config.campaignId) : null;
-    campaigns.push({ ...config, ...saved, counts: countsFor(attempts.filter((entry) => entry.campaignId === config.campaignId)), state: saved?.state || 'Draft', armed: Boolean(saved?.armed), candidateCount: participantsFor(snapshot).length, eligibleCount: participantsFor(snapshot).filter((p) => !p.checkedIn && !passValidation(p).length).length, invalidCount: participantsFor(snapshot).filter((p) => passValidation(p).length).length });
+    const needsReapproval = Boolean(saved?.armed && saved.fingerprint !== configFingerprint(config, env) && !['Completed', 'Completed with errors', 'Cancelled'].includes(saved.state));
+    campaigns.push({ ...config, ...saved, needsReapproval, counts: countsFor(attempts.filter((entry) => entry.campaignId === config.campaignId)), state: needsReapproval ? 'Review required' : saved?.state || 'Draft', armed: Boolean(saved?.armed && !needsReapproval), candidateCount: participantsFor(snapshot).length, eligibleCount: participantsFor(snapshot).filter((p) => !p.checkedIn && !passValidation(p).length).length, invalidCount: participantsFor(snapshot).filter((p) => passValidation(p).length).length });
   }
-  return { raceId: race.id, campaigns, configuration: { ...mail, blockingReasons: [...new Set(blockers)], testReady: testBlockingReasons.length === 0, testBlockingReasons: [...new Set(testBlockingReasons)], testDefaultTo: DEFAULT_TEST_RECIPIENT, timezone: CHECK_IN_TIMEZONE }, participants: participantsFor(snapshot).map((p) => ({ participantKey: p.participantKey, name: nameFor(p), bib: p.bib })), log: attempts.map((entry) => ({ attemptKey: entry.attemptKey, canRetry: entry.status === 'failed' && !entry.test && entry.campaignId !== 'individual-resend' && (!latestAttempts.get(`${entry.campaignId}:${entry.participantKey}`) || latestAttempts.get(`${entry.campaignId}:${entry.participantKey}`).key === entry.attemptKey), campaignId: entry.campaignId, participantKey: entry.participantKey, name: entry.name, bib: entry.bib, status: entry.status === 'processing' ? 'unknown' : entry.status, reason: entry.status === 'processing' ? 'Interrupted send; provider reconciliation required' : entry.reason, at: entry.completedAt || entry.startedAt || entry.at, providerId: entry.providerId })) };
+  return { raceId: race.id, campaigns, configuration: { ...mail, blockingReasons: [...new Set(blockers)], testReady: testBlockingReasons.length === 0, testBlockingReasons: [...new Set(testBlockingReasons)], testDefaultTo: DEFAULT_TEST_RECIPIENT, timezone: CHECK_IN_TIMEZONE }, participants: participantsFor(snapshot).map((p) => ({ participantKey: p.participantKey, name: nameFor(p), bib: p.bib })), log: attempts.map((entry) => ({ attemptKey: entry.attemptKey, canRetry: entry.status === 'failed' && !entry.test && entry.campaignId !== 'individual-resend' && (!latestAttempts.get(`${entry.campaignId}:${entry.participantKey}`) || latestAttempts.get(`${entry.campaignId}:${entry.participantKey}`).key === entry.attemptKey), campaignId: entry.campaignId, participantKey: entry.participantKey, name: entry.name, bib: entry.bib, status: entry.status === 'processing' ? 'unknown' : entry.status, reason: entry.status === 'processing' ? 'Interrupted send; provider reconciliation required' : entry.reason, at: entry.completedAt || entry.startedAt || entry.at, provider: entry.provider || null, from: entry.from || null, providerId: entry.providerId })) };
 }
 function requireOperation(body) {
   if (!/^[a-zA-Z0-9_-]{8,120}$/.test(body.operationId || '')) fail('A unique operation ID is required', 400);
@@ -97,7 +98,8 @@ async function saveAttempt({ runtime, key, record, message, transport, env, now 
     return { ...previous, suppressed: true };
   }
   // Intent is committed before touching the provider. A crash never silently retries it.
-  const pending = { ...record, attemptKey: key, status: 'processing', startedAt: now().toISOString() };
+  const sender = emailConfiguration(env);
+  const pending = { ...record, provider: sender.provider, from: sender.from, replyTo: sender.replyTo, attemptKey: key, status: 'processing', startedAt: now().toISOString() };
   await runtime.set(ATTEMPTS, key, pending);
   if (!record.test && record.campaignId !== 'individual-resend') await runtime.set('email-latest-attempts', `${record.campaignId}:${record.participantKey}`, { key, status: 'processing' });
   let outcome;
@@ -178,11 +180,11 @@ export function createEmailService({ withLock, loadRace, loadSnapshot, transport
           if (now().getTime() >= Date.parse(config.expiresAt)) fail('Campaign send window has expired');
           if (campaign.state === 'Cancelled') fail('Cancelled campaigns cannot be resumed');
           const test = await runtime.get('email-readiness', 'test');
-          if (!test || test.fingerprint !== senderFingerprint(env)) fail('A successful test with this sender and template is required before arming');
+          if (!test || test.fingerprint !== senderFingerprint(env)) fail('A successful test with this provider, sender and template is required before arming');
           if (body.action === 'arm') {
             assertSchedulerReady(env);
-            if (['Sending', 'Completed', 'Completed with errors'].includes(campaign.state)) fail('An active or completed campaign cannot be re-armed');
-            campaign = { ...campaign, armed: true, state: 'Scheduled', fingerprint: configFingerprint(config, env), approvedAt: now().toISOString(), approvedBy: 'Authenticated admin' };
+            if (['Completed', 'Completed with errors'].includes(campaign.state) || campaign.state === 'Sending' && campaign.fingerprint === configFingerprint(config, env)) fail('An active or completed campaign cannot be re-armed');
+            campaign = { ...campaign, armed: true, state: campaign.startedAt ? 'Sending' : 'Scheduled', fingerprint: configFingerprint(config, env), approvedAt: now().toISOString(), approvedBy: 'Authenticated admin' };
             await runtime.set('email-readiness', 'launch', { at: now().toISOString(), fingerprint: senderFingerprint(env), approvedBy: 'Authenticated admin' });
           }
           else {

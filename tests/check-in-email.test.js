@@ -18,11 +18,12 @@ function fixture({ participants = [athlete()], transport, ready = true, released
     list: async (space) => [...storage].filter(([key]) => key.startsWith(`${space}/`)).map(([key, value]) => ({ key: key.slice(space.length + 1), value: structuredClone(value) })),
   };
   const withLock = async (raceId, work) => { const before = tail; let release; tail = new Promise((resolve) => { release = resolve; }); await before; try { return await work(runtime); } finally { release(); } };
-  const service = createEmailService({ withLock, loadRace: async (id) => id === race.id ? race : null, loadSnapshot: async () => ({ writeReady: ready, heatsReleased: released, participants }), transport: transport || (async (input) => { sent.push(input); return { status: 'accepted', providerId: `synthetic-${sent.length}` }; }), env: activeEnv, now: () => new Date(date), ...(clock ? { clock } : {}) });
+  const dependencies = { withLock, loadRace: async (id) => id === race.id ? race : null, loadSnapshot: async () => ({ writeReady: ready, heatsReleased: released, participants }), transport: transport || (async (input) => { sent.push(input); return { status: 'accepted', providerId: `synthetic-${sent.length}` }; }), env: activeEnv, now: () => new Date(date), ...(clock ? { clock } : {}) };
+  const service = createEmailService(dependencies);
   let op = 0;
   const action = (body) => service.action(race.id, { confirmation: true, operationId: `operation_${++op}`, ...body });
   const arm = async () => { await action({ action: 'test', participantKey: 'a', testTo: 'jake@urbaniron.co' }); return action({ action: 'arm', campaignId: 'saturday-check-in' }); };
-  return { service, runtime, storage, sent, participants, action, arm, env: activeEnv };
+  return { service, runtime, storage, sent, participants, action, arm, env: activeEnv, withEnv: (nextEnv) => createEmailService({ ...dependencies, env: nextEnv }) };
 }
 
 test('template escapes input, preserves leading zeros, text mirrors pass and contains no waiver/recipient details', () => {
@@ -309,4 +310,61 @@ test('campaign reports historical attempts separately from live audience and omi
   f.participants[0].checkedIn = true;
   campaign = (await f.service.dashboard(race.id)).campaigns[0];
   assert.equal(campaign.eligibleCount, 0); assert.equal(campaign.counts.accepted, 1);
+});
+
+test('sender, reply-to and provider changes require a fresh test before campaign approval', async () => {
+  for (const changes of [
+    { CHECK_IN_EMAIL_FROM: 'Urban Iron <race-desk@example.test>' },
+    { CHECK_IN_EMAIL_REPLY_TO: 'race-team@example.test' },
+    { CHECK_IN_EMAIL_PROVIDER: 'sendgrid', CHECK_IN_SENDGRID_API_KEY: 'synthetic-sendgrid-key' },
+  ]) {
+    const f = fixture(); await f.arm();
+    Object.assign(f.env, changes);
+    assert.equal((await f.service.processCampaign(race.id, 'saturday-check-in')).processed, 0);
+    assert.equal((await f.service.dashboard(race.id)).campaigns[0].needsReapproval, true);
+    assert.equal((await f.service.dashboard(race.id)).campaigns[0].armed, false);
+    await assert.rejects(f.action({ action: 'arm', campaignId: 'saturday-check-in' }), /successful test/);
+    await f.action({ action: 'test', participantKey: 'a', testTo: 'jake@urbaniron.co' });
+    await f.action({ action: 'arm', campaignId: 'saturday-check-in' });
+    assert.equal((await f.service.dashboard(race.id)).campaigns[0].armed, true);
+  }
+});
+test('provider switch resumes only remaining recipients and retains historical provider attribution', async () => {
+  const f = fixture({ participants: [athlete(), athlete('b')] }); await f.arm();
+  await f.service.processCampaign(race.id, 'saturday-check-in', { limit: 1 });
+  Object.assign(f.env, { CHECK_IN_EMAIL_PROVIDER: 'sendgrid', CHECK_IN_SENDGRID_API_KEY: 'synthetic-sendgrid-key' });
+  assert.equal((await f.service.processCampaign(race.id, 'saturday-check-in')).processed, 0);
+  const review = (await f.service.dashboard(race.id)).campaigns[0];
+  assert.equal(review.state, 'Review required'); assert.equal(review.armed, false);
+  await f.action({ action: 'test', participantKey: 'b', testTo: 'jake@urbaniron.co' });
+  await f.action({ action: 'arm', campaignId: 'saturday-check-in' });
+  await f.service.processCampaign(race.id, 'saturday-check-in');
+  assert.deepEqual(f.sent.filter((entry) => !entry.message.subject.startsWith('[TEST]')).map((entry) => entry.message.to), ['a@example.test', 'b@example.test']);
+  const log = (await f.service.dashboard(race.id)).log.filter((entry) => entry.campaignId === 'saturday-check-in');
+  assert.equal(log.find((entry) => entry.participantKey === 'a').provider, 'resend');
+  assert.equal(log.find((entry) => entry.participantKey === 'b').provider, 'sendgrid');
+  assert.equal(log.every((entry) => entry.from === env.CHECK_IN_EMAIL_FROM), true);
+});
+test('switching provider does not bypass unknown-outcome protection or replay a completed campaign', async () => {
+  const f = fixture({ transport: async ({ message }) => message.subject.startsWith('[TEST]') ? { status: 'accepted', providerId: 'test' } : { status: 'unknown', reason: 'Timeout' } });
+  await f.arm(); await f.service.processCampaign(race.id, 'saturday-check-in');
+  Object.assign(f.env, { CHECK_IN_EMAIL_PROVIDER: 'sendgrid', CHECK_IN_SENDGRID_API_KEY: 'synthetic-sendgrid-key' });
+  await f.action({ action: 'test', participantKey: 'a', testTo: 'jake@urbaniron.co' });
+  await assert.rejects(f.action({ action: 'arm', campaignId: 'saturday-check-in' }), /completed/);
+  await f.action({ action: 'arm', campaignId: 'sunday-check-in' });
+  await assert.rejects(f.action({ action: 'resend', participantKey: 'a' }), /unknown outcome/);
+  assert.equal((await f.runtime.get('email-attempts', 'saturday-check-in:a')).provider, 'resend');
+});
+
+test('a new provider deployment resumes an already-started campaign without treating the original schedule as missed', async () => {
+  const f = fixture({ participants: [athlete(), athlete('b')], date: '2026-12-19T15:00:00Z' });
+  await f.arm(); await f.service.processCampaign(race.id, 'saturday-check-in', { manual: true, limit: 1 });
+  const next = f.withEnv({ ...f.env, CHECK_IN_EMAIL_PROVIDER: 'sendgrid', CHECK_IN_SENDGRID_API_KEY: 'synthetic-sendgrid-key' });
+  await next.action(race.id, { action: 'test', participantKey: 'b', testTo: 'jake@urbaniron.co', operationId: 'new_provider_test' });
+  await next.action(race.id, { action: 'arm', campaignId: 'saturday-check-in', confirmation: true, operationId: 'new_provider_approval' });
+  assert.equal((await next.dashboard(race.id)).campaigns[0].state, 'Sending');
+  assert.equal((await f.service.processCampaign(race.id, 'saturday-check-in')).processed, 0, 'old deployment cannot continue after new provider approval');
+  assert.equal((await next.processCampaign(race.id, 'saturday-check-in')).processed, 1);
+  assert.deepEqual(f.sent.filter((entry) => !entry.message.subject.startsWith('[TEST]')).map((entry) => entry.message.to), ['a@example.test', 'b@example.test']);
+  assert.equal((await next.dashboard(race.id)).campaigns[0].state, 'Completed');
 });

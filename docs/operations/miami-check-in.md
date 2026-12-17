@@ -25,7 +25,9 @@ Add keys from `.env.check-in.example` to the ATHLETE project's deployment settin
 - `CHECK_IN_WRITES_ENABLED`: initially `false`; explicit operational gate for mutations/migrations. GET and initialization/waiver dry-runs remain read-only.
 - `CHECK_IN_SHEET_EDITOR_EMAIL`: the existing OIDC Google service-account editor, not a staff person's email. Protected identity/source ranges allow this editor. The account needs the necessary Sheets write/protection permissions.
 - `CHECK_IN_WAIVER_EXCEPTIONS_JSON`: the approved private exception list; required before waiver baseline review/import. Keep athlete names/statuses out of this public repository.
-- `CHECK_IN_RESEND_API_KEY`, `CHECK_IN_EMAIL_FROM`, `CHECK_IN_EMAIL_REPLY_TO`: authorized transactional provider and verified Urban Iron From/Reply-To. Prefer jake@urbaniron.co when provider-authorized. Never use a mailbox password.
+- `CHECK_IN_EMAIL_PROVIDER`: `resend` or `sendgrid`; missing retains the original Resend default, while empty/unknown values fail closed.
+- `CHECK_IN_RESEND_API_KEY` or `CHECK_IN_SENDGRID_API_KEY`: private API credential for the selected provider only. Keeping another provider credential does not enable automatic fallback. Never use a mailbox password.
+- `CHECK_IN_EMAIL_FROM`, `CHECK_IN_EMAIL_REPLY_TO`: independent sender identity and reply destination. Use a provider-verified address such as `Urban Iron <passes@urbaniron.co>` for From; Reply-To may stay `jake@urbaniron.co`. These are examples, not addresses provisioned by this branch.
 - `CHECK_IN_EMAIL_FROM_VERIFIED=true`: ops attestation after provider domain verification and SPF/DKIM/DMARC review. This flag does not itself inspect DNS.
 - `CHECK_IN_EMAIL_ENABLED`: initially `false`. Test sends require this plus verified sender and durable ledger; production campaigns additionally require per-campaign approval.
 - `CHECK_IN_EMAIL_TEST_RECIPIENTS`: defaults to jake@urbaniron.co. Test action requires the explicitly entered authorized address and sends only there; no BCC.
@@ -94,7 +96,7 @@ Audience totals labeled **currently eligible** and **need attention** are live p
 4. Review fresh audience counts, invalid rows, sender/template and race. Any authenticated admin can Approve launch. A successful test tied to the current sender/template is required. Send now uses the same campaign identity as scheduled work, preventing a second scheduled send to an accepted recipient.
 5. Missing waivers do not suppress valid pass emails. Missing/ambiguous identity, invalid contact, missing assignment or unsafe source skips live sends with a visible reason. Sunday reevaluates current check-in independently. Undo requalifies for a FUTURE campaign, not an automatic replay of a completed campaign.
 6. Pause/cancel stops subsequent batches; already accepted mail cannot be recalled. Retry only a confirmed failure. Unknown/interrupted outcomes require provider reconciliation; individual resend cannot bypass an unknown acceptance. Repeated intentional resends require a new operation and confirmation; checked-in resend requires explicit override.
-7. No blind automatic provider retry. Provider idempotency lasts 24 hours; the durable campaign ledger is retained beyond that. Losing the coordinator or deleting attempt history would invalidate duplicate protection.
+7. No blind automatic provider retry. Resend additionally offers a 24-hour provider idempotency window. The SendGrid adapter has no provider idempotency guarantee; both use the same permanent application ledger. Losing the coordinator or deleting attempt history would invalidate duplicate protection.
 
 ## Release and rollback
 
@@ -110,3 +112,18 @@ Rollback: close Check-in, disable write/email/scheduler flags, cancel/pause pend
 - No real athlete email, workbook mutation, production database migration or production deployment was performed. Runtime concurrency tests use independent mocked sessions, not a selected live PostgreSQL service. Actual Sheet formula/protection behavior, session pooling, concurrent staff devices, quotas, runtime precision and inbox delivery require staging proof.
 - Dependency audit reports the existing baseline of 8 advisories (4 moderate, 3 high, 1 critical) in pre-existing Vercel/Google dependency chains, including cross-spawn's Windows-specific issue. None are attributed to the added pg dependency. Dependency upgrades remain the repository's existing maintenance task; this pilot does not claim a clean dependency audit.
 - Deferred: delivery/bounce webhooks, historical audience snapshot reporting, automated unknown-outcome reconciliation and load certification. Accepted provider requests are never labeled Delivered. Shared/duplicate identities and an unconfirmed second-ticket guest require explicit operational review.
+
+## Changing sender or provider
+
+The sender mailbox is independent of the delivery service. The administration screen displays the selected provider, From and Reply-To without exposing credentials. Edit the private deployment settings to change these; the UI intentionally does not collect API keys.
+
+1. Pause active campaigns and verify any in-flight or unknown requests with the original provider.
+2. Set `CHECK_IN_EMAIL_PROVIDER=resend` or `sendgrid`, the matching credential, and the desired From/Reply-To. Set email/scheduler gates disabled and sender-verification attestation false while configuring. Verify the owned domain/sender with the selected provider before attesting again.
+3. Deploy the updated configuration to staging, enable email for an authorized test, and send the pass to the approved test inbox. A provider, From or Reply-To change invalidates previous test/launch approval. Active campaign cards show Review required; accepted/skipped/unknown history is retained. Completed campaigns cannot be re-armed.
+4. Review and approve the remaining campaign. Already accepted athletes are not replayed when the provider changes; unknown outcomes still require reconciliation. Sender changes do not change athlete eligibility, templates or campaign claim keys.
+
+Resend adapter uses its [Emails API](https://resend.com/docs/api-reference/emails/send-email) with an Idempotency-Key. SendGrid adapter uses its [Mail Send API](https://www.twilio.com/docs/sendgrid/api-reference/mail-send/mail-send), including plain text and HTML, and records 202 as provider acceptance. No automatic provider failover, provider SDK or new dependency is required. A future service adds one adapter plus explicit capability/configuration validation and outcome tests.
+
+Beehiiv was evaluated against its [Send API guide](https://www.beehiiv.com/support/article/36759164012439-using-the-send-api-and-create-post-endpoint) and [Create post endpoint](https://developers.beehiiv.com/api-reference/posts/create). These create publication posts using subscriber audiences and a fixed email wrapper/footer; they are not a drop-in arbitrary-recipient HTML transaction contract. Beehiiv remains a candidate for newsletter communications or a separately reviewed automation integration. It is not an enabled pass provider, and this work creates no subscribers or automations. Before adding it, prove shared-email/individual athlete separation, current heat personalization, timely suppression/cancellation, permissions/subscription behavior and reconciliation of unknown sends.
+
+Provider follow-up verification: **116 tests pass**, including real adapter HTTP payload normalization and distinct old/new deployment instances. All 40 JavaScript modules parse. No live provider or environment operation was performed; selected-service domain verification and inbox delivery remain staging gates.

@@ -1,3 +1,14 @@
+# Current task: Swappable check-in email delivery
+
+- [x] Inspect sender/provider coupling and provider documentation.
+- [x] Add Resend/SendGrid adapters behind one server contract; keep From/Reply-To independent.
+- [x] Bind sender/provider changes to a fresh test and campaign approval without resetting deduplication.
+- [x] Verify provider payloads, switch safety and readiness; update draft PR #26 and operations notes.
+
+Results: 116 tests pass; 40 JavaScript modules pass syntax checks. Synthetic admin configuration display reviewed; no live sends or settings changed.
+
+---
+
 # Current task: Miami staff check-in pilot
 
 - [x] Inspect current main, configuration metadata and live workbook read-only.

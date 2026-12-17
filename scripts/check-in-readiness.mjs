@@ -19,7 +19,7 @@ const checks = {
   schedulerExplicitlyEnabled: env.CHECK_IN_EMAIL_SCHEDULER_ENABLED === 'true',
   schedulerVerifiedByOps: env.CHECK_IN_EMAIL_SCHEDULER_VERIFIED === 'true',
 };
-console.log(JSON.stringify({ raceId, readOnlyInspection: true, checks,
+console.log(JSON.stringify({ raceId, readOnlyInspection: true, provider: mail.provider, from: mail.from, replyTo: mail.replyTo, checks,
   campaigns: configuredEmailCampaigns(raceId, env).map(({ campaignId, scheduledAt, scheduledLabel, expiresAt, timezone }) => ({ campaignId, scheduledAt, scheduledLabel, expiresAt, timezone })),
   blockers: Object.entries(checks).filter(([, ready]) => !ready).map(([key]) => key),
   requiresLiveReview: ['database migration and session pooling', 'keyed worksheet migration and backup',

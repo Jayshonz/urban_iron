@@ -14,5 +14,5 @@ async function check(directory) {
     }
   }
 }
-for (const directory of ['api', 'public', 'scripts']) await check(directory);
+for (const directory of ['api', 'public', 'scripts', 'server']) await check(directory);
 console.log(`Syntax checked ${count} JavaScript modules.`);
