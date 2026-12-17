@@ -20,7 +20,7 @@ Extend Jayshonz/urban_iron at ee6d9bcba72c850abac0b9a90b0368f26e980635. Preserve
 - [x] Implement email renderer, sender, campaign controls, durable dedupe and authenticated job handler.
 - [x] Implement coordinator migration, configuration gates and operations documentation.
 - [x] Run regression/focused tests, syntax/build checks, browser desktop/mobile checks using synthetic preview data.
-- [ ] Prepare reviewable branch/PR, readiness report, migration/backup and rollback steps.
+- [x] Prepare reviewable branch/PR, readiness report, migration/backup and rollback steps.
 
 ## Observed infrastructure
 
@@ -29,3 +29,7 @@ Vercel project urban-iron (prj_KUY8JBwh5oF5yiRIP563xsuDWAmC) in team_26dSFKkmg3k
 ## Release dependencies
 
 Verified sender/domain, durable DB session endpoint/schema/application credentials, supported scheduler precision/runtime, preview OIDC/admin config, approved keyed worksheet migration and backup, ambiguous guest/duplicate registrations reconciled, exact waiver match review, test email, staging two-device checks and explicit launch arm. DNS SPF/DKIM/DMARC and inbox Gmail/iOS dark-mode verification are operational acceptance, not inferred from mock tests.
+
+## Review artifact
+
+Draft PR #26: https://github.com/Jayshonz/urban_iron/pull/26. Implementation/local verification complete; live staging and launch dependencies above remain outstanding.
