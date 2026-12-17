@@ -1,3 +1,15 @@
+# Current task: Miami staff check-in pilot
+
+- [x] Inspect current main, configuration metadata and live workbook read-only.
+- [x] Implement check-in, waiver, email and scoped admin UI.
+- [x] Add durable coordination, reviewed migration and disabled launch gates.
+- [ ] Complete final regression/browser verification and reviewable PR.
+- [ ] Production configuration, migration, test delivery and live launch remain a separate reviewed gate.
+
+See `docs/plans/2026-12-16-miami-check-in.md` and `docs/operations/miami-check-in.md`.
+
+---
+
 # Current task: Make Urban Iron analytics race-readable
 
 ## Plan

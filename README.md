@@ -44,3 +44,7 @@ Vercel OIDC + Google Cloud Workload Identity Federation, with narrowly scoped Go
 The Photo Admin deployment must use the same human password, stored there as its scrypt `ADMIN_PASSWORD_HASH`, and the same `ADMIN_SSO_SECRET`. Signed assertions expire after 60 seconds and never contain the password.
 
 The Google service account must have editor access to the registry spreadsheet so the editor can create and update the `Athlete Portal Content` worksheet.
+
+## Staff check-in pilot
+
+The existing race workspace now contains a staff-owned Check-in tab and email controls. Production writes and sends default to disabled. See [the operation guide](docs/operations/miami-check-in.md) for identity reconciliation, worksheet/database migrations, sender/scheduler setup, staging verification and rollback. `npm run check-in:preview` opens a synthetic local-only review server; `npm run check-in:readiness` inspects configuration without connecting or changing state.

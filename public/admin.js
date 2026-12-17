@@ -5,6 +5,7 @@ let contentLoadedRaceId = '';
 let legacyContent = {};
 const raceAdminApi = (path) => `/api/race-admin/${path}`;
 const track = (eventName, parameters = {}) => window.urbanIronAnalytics?.track(eventName, parameters);
+const checkInAdmin = window.createCheckInAdmin({ request, raceAdminApi, showLogin });
 const adminTabs = Array.from(document.querySelectorAll('[data-admin-tab]'));
 
 async function request(path, options = {}) {
@@ -53,6 +54,7 @@ function activateAdminTab(tabName, { focus = false } = {}) {
   document.querySelectorAll('[data-admin-panel]').forEach((panel) => {
     panel.hidden = panel.dataset.adminPanel !== tabName;
   });
+  checkInAdmin.setContext(activeRace(), tabName === 'checkin');
   if (tabName === 'content' && activeRaceId && contentLoadedRaceId !== activeRaceId) loadRaceContent(activeRaceId);
 }
 
@@ -190,6 +192,7 @@ function openRace(raceId) {
 function showRegistry() {
   activeRaceId = '';
   contentLoadedRaceId = '';
+  checkInAdmin.setContext(null, false);
   $('raceWorkspace').hidden = true;
   $('registryView').hidden = false;
   renderRaceList();
@@ -329,6 +332,7 @@ $('raceControlsForm').addEventListener('submit', async (event) => {
     });
     races = races.map((race) => race.id === data.race.id ? data.race : race);
     renderRaceWorkspace();
+    checkInAdmin.refresh();
     setMessage($('controlsMessage'), 'Race controls saved.', 'success-text');
     track('admin_race_controls_saved', { race_id: activeRaceId });
   } catch (error) {
