@@ -16,6 +16,14 @@ The last command serves fictional athletes on **127.0.0.1:4187/races only**. Its
 
 This is a plain JavaScript/static Vercel app. There is no Next.js build or transpilation step. `check` validates every deployed API/browser module and local operational script; tests verify state transitions and authorization. Mocked Sheets/provider tests are not proof of actual Google permissions, database/session pooling behavior, inbox delivery, or race-day load.
 
+## Admin-first rollout
+
+Staff check-in is the first release priority. Email delivery, domain verification, provider plans, campaign approvals and scheduler setup are a separate second phase; keep all mail/scheduler flags false during the admin pilot. A racer can identify themselves at the desk by name/bib without an email pass.
+
+The admin release still requires a restricted direct/session database connection, reviewed keyed-row migration and backup, approved waiver baseline, source protections and successful check-in/undo on the private staging copy. Missing/ambiguous heat assignments remain visible and require individual reconciliation before their check-in action can be enabled. Do not borrow another registration’s heat details merely because they share an email address.
+
+The standalone feature-branch preview exposes a branch-gated sign-in page using the existing admin password; production continues using the central admin portal. Advanced setup controls review and apply rows/waivers with a fresh plan version and explicit approval.
+
 ## Configuration review
 
 Add keys from `.env.check-in.example` to the ATHLETE project's deployment settings, separately for staging/production. Do not paste secrets into chat, logs, source control or a browser preview. Do not assume photo-project credentials are available to this project.
@@ -100,7 +108,7 @@ Audience totals labeled **currently eligible** and **need attention** are live p
 
 ## Release and rollback
 
-Before Friday's release: resolve identity report, verify backup and stable row protections, approve the waiver baseline, validate physical waiver actions and both-source undo in staging on two devices, run the full regression suite, check 360/390/430 mobile and 1024/1440 desktop, confirm scheduler/provider/Sheets quotas, verify actual test delivery and obtain an admin launch approval.
+Before the admin-only release: resolve the identity report, verify backup and stable row protections, approve the waiver baseline, validate physical waiver actions and both-source undo in staging on two devices, run the full regression suite, check 360/390/430 mobile and 1024/1440 desktop, and measure Sheets latency/quotas. Keep email and scheduler disabled. The later email release separately requires sender/domain verification, an appropriate provider plan, scheduler/provider quotas, observed test delivery and explicit campaign launch approval.
 
 Rollback: close Check-in, disable write/email/scheduler flags, cancel/pause pending campaigns and stop scheduler invocations. Keep the new audit/claim records and worksheet backup. Return to controlled manual A-column/paper operations. Do not wholesale restore a workbook over live check-ins or delete accepted mail claims. Reconcile per athlete before reopening. The public pass stays read-only. Production has not been modified by the implementation/testing steps.
 
@@ -127,3 +135,9 @@ Resend adapter uses its [Emails API](https://resend.com/docs/api-reference/email
 Beehiiv was evaluated against its [Send API guide](https://www.beehiiv.com/support/article/36759164012439-using-the-send-api-and-create-post-endpoint) and [Create post endpoint](https://developers.beehiiv.com/api-reference/posts/create). These create publication posts using subscriber audiences and a fixed email wrapper/footer; they are not a drop-in arbitrary-recipient HTML transaction contract. Beehiiv remains a candidate for newsletter communications or a separately reviewed automation integration. It is not an enabled pass provider, and this work creates no subscribers or automations. Before adding it, prove shared-email/individual athlete separation, current heat personalization, timely suppression/cancellation, permissions/subscription behavior and reconciliation of unknown sends.
 
 Provider follow-up verification: **116 tests pass**, including real adapter HTTP payload normalization and distinct old/new deployment instances. All 40 JavaScript modules parse. No live provider or environment operation was performed; selected-service domain verification and inbox delivery remain staging gates.
+
+## Admin-first staging update — Dec17
+
+The private staging registry and workbook are separate copies with access restricted to the owner and existing portal service account. A free Neon staging database is provisioned with the reviewed schema and a dedicated non-owner runtime role. Direct TLS connections were verified with two independent client pools: concurrent race mutation denial, cross-race read/write isolation, committed intent readback and release/recovery after a disconnected session all passed. Synthetic proof rows were removed; no athlete records were written during those database checks.
+
+The exact feature branch has staging-only registry/database/waiver configuration; email and scheduler remain disabled. Hosted inspection caught the flattened-public-output asset routing and missing standalone preview login. Follow-up fixes add scoped preview login, reviewed setup controls and explicit unassigned shared-email identities without borrowing another registration’s assignment. The current full suite passes **132 tests**, with **41 JavaScript modules** syntax checked. Actual hosted Sheets initialization/protection and staff-device check-in/undo are still pending; this is not production acceptance or load validation.

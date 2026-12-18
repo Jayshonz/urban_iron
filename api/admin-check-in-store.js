@@ -189,7 +189,12 @@ export function parseCheckInRoster(race, sources, identityMappings = []) {
     const persistedMapping = reviewedKeys.find((key) => key.registrationFingerprint === raw.registrationFingerprint);
     const proposedMapping = identityMappings.find((mapping) => mapping.registrationFingerprint === raw.registrationFingerprint);
     const reviewed = persistedMapping || proposedMapping;
-    const individuallyMapped = Boolean(reviewed && !duplicateRegistrations.has(raw.registrationFingerprint));
+    const reviewedUnassigned = persistedMapping ? !persistedMapping.assignmentSignature
+      : proposedMapping?.assignmentRow === null && proposedMapping?.checkInRow === null;
+    const sourceAssignments = assigned.filter((person) => person.sourceRow === raw.rawRow);
+    const unassignedBindingValid = !reviewedUnassigned || sourceAssignments.length === 0;
+    const individuallyMapped = Boolean(reviewed && !duplicateRegistrations.has(raw.registrationFingerprint) && unassignedBindingValid);
+    if (reviewedUnassigned && !unassignedBindingValid) issues.push('Reviewed unassigned registration has a conflicting source assignment; reconcile its individual identity');
     if (duplicateEmails.has(raw.email) && !individuallyMapped) issues.push('Duplicate registration email; resolve individual identities');
     if (duplicateAssignments.has(raw.email) && !individuallyMapped) issues.push('Duplicate heat assignment email');
     if (duplicateRegistrations.has(raw.registrationFingerprint)) issues.push('Identical registration identity and timestamp; immutable registration IDs are required');
@@ -197,8 +202,10 @@ export function parseCheckInRoster(race, sources, identityMappings = []) {
     const reviewedMatches = matches.filter((person) => persistedMapping
       ? assignmentSignature(person) === persistedMapping.assignmentSignature
       : proposedMapping && person.assignmentRow === Number(proposedMapping.assignmentRow) && person.sourceRow === raw.rawRow);
-    const assignedPerson = individuallyMapped ? (reviewedMatches.length === 1 ? reviewedMatches[0] : null) : (matches.length === 1 ? matches[0] : null);
-    if (individuallyMapped && reviewedMatches.length !== 1) issues.push('Reviewed individual assignment mapping no longer resolves uniquely');
+    const uniqueEmailAssignment = !duplicateEmails.has(raw.email) && matches.length === 1
+      && (!matches[0].sourceRow || matches[0].sourceRow === raw.rawRow) ? matches[0] : null;
+    const assignedPerson = individuallyMapped ? (!reviewedUnassigned && reviewedMatches.length === 1 ? reviewedMatches[0] : null) : uniqueEmailAssignment;
+    if (individuallyMapped && !reviewedUnassigned && reviewedMatches.length !== 1) issues.push('Reviewed individual assignment mapping no longer resolves uniquely');
     if (assignedPerson && norm(`${raw.first} ${raw.last}`) !== norm(`${assignedPerson.first} ${assignedPerson.last}`)) {
       if (!individuallyMapped) issues.push('Registration and heat assignment names disagree');
       else if (reviewed.identityConfirmed !== true) issues.push('Guest identity is unconfirmed; confirm individual name at check-in');
@@ -217,7 +224,8 @@ export function parseCheckInRoster(race, sources, identityMappings = []) {
     const match = individuallyMapped
       ? projection.people.find((entry) => entry.sheetRow === Number(reviewed.sheetRow || reviewed.checkInRow) && entry.email === raw.email) || null
       : projected.length === 1 ? projected[0] : null;
-    const invalidKey = !emailValid(raw.email) || duplicateRegistrations.has(raw.registrationFingerprint) || (duplicateEmails.has(raw.email) && !individuallyMapped);
+    const invalidKey = !emailValid(raw.email) || duplicateRegistrations.has(raw.registrationFingerprint)
+      || !unassignedBindingValid || (duplicateEmails.has(raw.email) && !individuallyMapped);
     return {
       ...person, registrationName: `${raw.first} ${raw.last}`.trim(), registrationTimestamp: raw.timestamp,
       assignmentTimestamp: assignedPerson?.timestamp || '', registrationFingerprint: raw.registrationFingerprint,

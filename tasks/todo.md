@@ -1,3 +1,13 @@
+# Current task: Admin-first Miami check-in rollout
+
+- [x] Create private staging workbook/registry copies and restrict service account access.
+- [x] Provision free staging database, apply scoped schema and restricted runtime role.
+- [x] Prove session contention, RLS isolation and disconnected-session recovery against real PostgreSQL.
+- [x] Configure the exact preview branch; keep email and scheduler disabled.
+- [ ] Deploy hosted asset/sign-in/setup fixes and verify fresh staging roster migration.
+- [ ] Validate waiver blocking, check-in, undo, source locks and concurrent staff views.
+- [ ] Prepare production admin-only release after staging verification; email follows separately.
+
 # Current task: Swappable check-in email delivery
 
 - [x] Inspect sender/provider coupling and provider documentation.

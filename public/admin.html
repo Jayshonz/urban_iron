@@ -92,7 +92,20 @@
             <div class="ci-event"><div><h3 id="ciRaceName"></h3><p id="ciRaceDates" class="ci-muted"></p></div><span id="ciOpenStatus" class="ci-pill">Checking status…</span></div>
             <div class="ci-subtabs" role="tablist" aria-label="Check-in views"><button id="ciAthleteTab" class="selected" type="button" role="tab" aria-selected="true" aria-controls="ciAthletePanel">Athlete check-in</button><button id="ciEmailTab" type="button" role="tab" aria-selected="false" aria-controls="ciEmailPanel" tabindex="-1">Check-in emails</button></div>
             <div id="ciSync" class="ci-sync" role="status"></div>
-            <details id="ciReadiness" class="ci-readiness"><summary>Check-in setup and reconciliation</summary><p class="ci-muted">Read-only reviews of stable sheet rows and the approved waiver exception list. These checks do not change the roster or waiver status.</p><div class="ci-actions"><button id="ciReviewRows" class="ci-button ci-ghost" type="button">Review row readiness</button><button id="ciReviewWaivers" class="ci-button ci-ghost" type="button">Review waiver baseline</button></div><div id="ciReadinessResult" role="status"></div></details>
+            <details id="ciReadiness" class="ci-readiness">
+              <summary>Advanced check-in setup and reconciliation</summary>
+              <p class="ci-muted">Review the selected race before applying setup. These actions initialize keyed sheet rows or approve the waiver baseline; they do not send emails.</p>
+              <label for="ciIdentityMappings">Optional reviewed identity mappings (JSON array)</label>
+              <textarea id="ciIdentityMappings" rows="4" spellcheck="false" autocomplete="off" placeholder="[]" aria-describedby="ciMappingsHelp"></textarea>
+              <p id="ciMappingsHelp" class="ci-muted">Leave blank unless operations has supplied reviewed identity mappings. Never guess athlete identities.</p>
+              <div class="ci-actions"><button id="ciReviewRows" class="ci-button ci-ghost" type="button">Review row readiness</button><button id="ciReviewWaivers" class="ci-button ci-ghost" type="button">Review waiver baseline</button></div>
+              <div id="ciReadinessResult" role="status" aria-live="polite"></div>
+              <div id="ciSetupApproval" class="ci-confirm" hidden>
+                <p id="ciSetupApprovalText"></p>
+                <label class="ci-override"><input id="ciSetupConfirm" type="checkbox">I reviewed this race’s current setup plan and approve applying these changes.</label>
+                <div class="ci-actions"><button id="ciApplySetup" class="ci-button" type="button" disabled>Apply reviewed setup</button><button id="ciCancelSetup" class="ci-button ci-ghost" type="button">Discard review</button></div>
+              </div>
+            </details>
             <div id="ciMessage" class="admin-message" role="status" aria-live="polite"></div><button id="ciRetry" class="ci-button ci-ghost" type="button" hidden>Retry</button>
             <section id="ciAthletePanel" role="tabpanel" aria-labelledby="ciAthleteTab">
               <div id="ciMetrics" class="ci-metrics"></div><div id="ciProgress" class="ci-track" role="progressbar" aria-label="Athletes checked in" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div id="ciProgressFill"></div></div><p id="ciProgressCaption" class="ci-progress-caption"></p>

@@ -1,0 +1,64 @@
+import assert from 'node:assert/strict';
+import vm from 'node:vm';
+import test from 'node:test';
+import { readFile } from 'node:fs/promises';
+const source = await readFile(new URL('../public/check-in-admin.js', import.meta.url), 'utf8');
+const settle = async () => { for(let i=0;i<4;i++) await new Promise(setImmediate); };
+function harness({ blockers = [], unresolved = [], applyGate, reviewGate, writeReady = true } = {}) {
+  const elements = new Map(), requests = [];
+  const el = (id) => {
+    if(!elements.has(id)) elements.set(id,{id,value:id==='ciFilter'?'all':id==='ciSort'?'bib':'',innerHTML:'',textContent:'',dataset:{},style:{},hidden:false,disabled:false,checked:false,events:{},classList:{toggle(){}},setAttribute(){},addEventListener(name,fn){this.events[name]=fn;},querySelectorAll(){return [];}});
+    return elements.get(id);
+  };
+  const document={getElementById:el,querySelectorAll:()=>[],activeElement:null,body:{classList:{toggle(){}}},hidden:false,addEventListener(){}};
+  const window={addEventListener(){},matchMedia:()=>({matches:false})};
+  vm.runInContext(source,vm.createContext({document,window,setInterval:()=>1,clearInterval(){},crypto:{randomUUID:()=> 'unique-operation'}}));
+  const request=async(path,opts={})=>{
+    const input=opts.body?JSON.parse(opts.body):null; requests.push({path,input});
+    if(!input) return {raceId: new URL(`https://test/${path}`).searchParams.get('raceId'),participants:[],summary:{total:0},warnings:[],writeReady,checkInOpen:true,snapshotVersion:'snapshot-1'};
+    if(!input.apply && reviewGate) await reviewGate;
+    if(input.apply && applyGate) await applyGate;
+    return {raceId:input.raceId,dryRun:!input.apply,planVersion:'reviewed-plan',totalEligible:12,totalProjection:12,unassigned:0,blockers,unresolved,required:[],signedCount:12,identityReview:[{rawRow:2,assignmentRow:3,checkInRow:4,first:'PRIVATE_NAME',email:'PRIVATE_EMAIL',issues:['PRIVATE_DETAIL']}]};
+  };
+  const controller=window.createCheckInAdmin({request,raceAdminApi:p=>p,showLogin(){throw new Error('unexpected login');}});
+  return {el,requests,controller};
+}
+test('reviewed setup applies its exact mappings/version once and clears approval', async () => {
+ let release; const h=harness({applyGate:new Promise(r=>release=r)}); h.controller.setContext({id:'r1',name:'Staging'},true);await settle();
+ h.el('ciIdentityMappings').value='[{"registrationFingerprint":"opaque","assignmentRow":4}]';
+ await h.el('ciReviewRows').onclick(); assert.equal(h.el('ciSetupApproval').hidden,false);
+ assert.doesNotMatch(h.el('ciReadinessResult').innerHTML,/PRIVATE_/);
+ h.el('ciSetupConfirm').checked=true;h.el('ciSetupConfirm').onchange();assert.equal(h.el('ciApplySetup').disabled,false);
+ const first=h.el('ciApplySetup').onclick();const second=h.el('ciApplySetup').onclick();
+ assert.equal(h.requests.filter(r=>r.input?.apply).length,1,'double submit rejected');
+ const sent=h.requests.at(-1).input;assert.equal(sent.expectedPlanVersion,'reviewed-plan');assert.equal(sent.confirmation,true);assert.equal(sent.identityMappings[0].assignmentRow,4);
+ release();await Promise.all([first,second]);assert.equal(h.el('ciSetupApproval').hidden,true);assert.equal(h.el('ciSetupConfirm').checked,false);
+});
+test('mapping edits and race changes invalidate setup approval', async () => {
+ const h=harness();h.controller.setContext({id:'r1',name:'Staging'},true);await settle();await h.el('ciReviewRows').onclick();
+ h.el('ciSetupConfirm').checked=true;h.el('ciIdentityMappings').value='[]';h.el('ciIdentityMappings').events.input();await h.el('ciApplySetup').onclick();assert.equal(h.requests.some(r=>r.input?.apply),false,'mapping edit invalidates approval');
+ await h.el('ciReviewRows').onclick();h.el('ciSetupConfirm').checked=true;h.controller.setContext({id:'r2',name:'Other staging'},true);await settle();await h.el('ciApplySetup').onclick();assert.equal(h.requests.some(r=>r.input?.apply),false,'cross race review rejected');
+});
+test('reconciliation blockers prevent setup approval', async () => {
+ const h=harness({blockers:['<unsafe blocker>'],unresolved:['<unsafe exception>']});h.controller.setContext({id:'r1',name:'Staging'},true);await settle();await h.el('ciReviewRows').onclick();assert.equal(h.el('ciSetupApproval').hidden,true);assert.doesNotMatch(h.el('ciReadinessResult').innerHTML,/<unsafe/);assert.match(h.el('ciReadinessResult').innerHTML,/&lt;unsafe blocker&gt;/);
+ await h.el('ciReviewWaivers').onclick();assert.equal(h.el('ciSetupApproval').hidden,true);
+});
+test('waiver baseline application requires explicit baseline approval', async () => {
+ const h=harness();h.controller.setContext({id:'r1',name:'Staging'},true);await settle();await h.el('ciReviewWaivers').onclick();h.el('ciSetupConfirm').checked=true;await h.el('ciApplySetup').onclick();assert.equal(h.requests.find(r=>r.input?.apply).input.baselineApproved,true);
+});
+test('late setup responses cannot approve a different race', async () => {
+ let release;const h=harness({reviewGate:new Promise(r=>release=r)});h.controller.setContext({id:'r1',name:'Staging'},true);await settle();const pending=h.el('ciReviewRows').onclick();h.controller.setContext({id:'r2',name:'Other staging'},true);release();await pending;assert.equal(h.el('ciSetupApproval').hidden,true,'late cross race response discarded');
+});
+
+
+test('uninitialized read-only roster still permits reviewed row initialization', async () => {
+  const h = harness({ writeReady: false });
+  h.controller.setContext({ id: 'r1', name: 'Staging' }, true);
+  await settle();
+  await h.el('ciReviewRows').onclick();
+  h.el('ciSetupConfirm').checked = true;
+  h.el('ciSetupConfirm').onchange();
+  assert.equal(h.el('ciApplySetup').disabled, false);
+  await h.el('ciApplySetup').onclick();
+  assert.equal(h.requests.filter((request) => request.input?.apply).length, 1);
+});

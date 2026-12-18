@@ -28,8 +28,12 @@ Vercel project urban-iron (prj_KUY8JBwh5oF5yiRIP563xsuDWAmC) in team_26dSFKkmg3k
 
 ## Release dependencies
 
-Verified sender/domain, durable DB session endpoint/schema/application credentials, supported scheduler precision/runtime, preview OIDC/admin config, approved keyed worksheet migration and backup, ambiguous guest/duplicate registrations reconciled, exact waiver match review, test email, staging two-device checks and explicit launch arm. DNS SPF/DKIM/DMARC and inbox Gmail/iOS dark-mode verification are operational acceptance, not inferred from mock tests.
+Admin-only: durable DB session endpoint/schema/application credentials, working preview OIDC/admin config, approved keyed worksheet migration and backup, ambiguous/duplicate registration reconciliation, exact waiver match review and staging two-device check-in/undo. Email separately: verified sender/domain, supported scheduler precision/runtime, observed test delivery and explicit campaign arm. DNS SPF/DKIM/DMARC and inbox Gmail/iOS dark-mode verification are email operational acceptance, not inferred from mock tests.
 
 ## Review artifact
 
 Draft PR #26: https://github.com/Jayshonz/urban_iron/pull/26. Implementation/local verification complete; live staging and launch dependencies above remain outstanding.
+
+## Admin-first rollout update
+
+User prioritized the staff table, manual check-in and undo ahead of email. Mail/provider/DNS/scheduler readiness is not a prerequisite for the admin-only release. Private staging copies are isolated from production. A free Neon database has been provisioned; the reviewed private schema and restricted application role were applied. Two independent database clients proved race-lock contention, RLS isolation, durable writes and recovery after session disconnect; synthetic proof rows were removed. Real Sheets initialization and browser workflow verification remain required before production changes.

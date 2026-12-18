@@ -459,3 +459,43 @@ test('production batchGet path clips every range to actual grid bounds and appli
   assert.deepEqual(sources.keys, [['source 3']]);
   assert.deepEqual(sources.formulas, [['formula source']]);
 });
+
+test('reviewed unassigned shared-email registration keeps its own key and never borrows the assigned registration bib', async () => {
+  const f = fixture({ rawExtra: [['Sample Runner', 'runner@example.test', '2026-01-02', 'S']], initialized: false });
+  f.tables.Assignments[0].push('Source Row', 'Registration Timestamp');
+  f.tables.Assignments[1].push(2, '2026-01-01');
+  const before = await loadAdminCheckIn(f.options);
+  assert.equal(before.participants[1].bib || '', '');
+  assert.equal(before.participants[1].heatNumber || '', '');
+  const review = await initializeCheckInRows(f.options);
+  const identityMappings = review.identityReview.map((person) => ({ registrationFingerprint: person.registrationFingerprint,
+    assignmentRow: person.rawRow === 2 ? 2 : null, checkInRow: person.rawRow === 2 ? 2 : null, identityConfirmed: person.rawRow === 2 }));
+  const plan = await initializeCheckInRows({ ...f.options, input: { identityMappings } });
+  assert.deepEqual(plan.blockers, []);
+  await initializeCheckInRows({ ...f.options, input: { identityMappings, apply: true, confirmation: true, expectedPlanVersion: plan.planVersion } });
+  const state = await loadAdminCheckIn(f.options);
+  assert.equal(state.summary.total, 2);
+  assert.notEqual(state.participants[0].participantKey, state.participants[1].participantKey);
+  assert.equal(state.participants[0].bib, '001');
+  const unassigned = state.participants[1];
+  assert.equal(unassigned.bib || '', '');
+  assert.equal(unassigned.heatNumber || '', '');
+  assert.equal(unassigned.identityConfirmed, false);
+  assert.match(unassigned.issues.join(' '), /Missing bib/);
+  assert.equal(unassigned.issues.some((issue) => /duplicate|verified keyed/i.test(issue)), false);
+  const signed = await mutateAdminCheckInWaiver({ ...f.options, input: input(unassigned, { operationId: 'waiver_unassigned', desiredWaiverStatus: 'signed', confirmation: true }) });
+  await assert.rejects(mutateAdminCheckIn({ ...f.options, input: input(signed.participant) }), { code: 'ATHLETE_INVALID' });
+});
+
+test('an explicit unassigned review cannot hide a conflicting assignment Source Row', async () => {
+  const f = fixture({ initialized: false });
+  f.tables.Assignments[0].push('Source Row'); f.tables.Assignments[1].push(2);
+  const state = await loadAdminCheckIn(f.options);
+  const sources = await readCheckInSources(f.options);
+  const roster = (await import('../api/admin-check-in-store.js')).parseCheckInRoster(race, sources);
+  const identityMappings = [{ registrationFingerprint: roster.participants[0].registrationFingerprint, assignmentRow: null, checkInRow: null, identityConfirmed: false }];
+  const plan = await initializeCheckInRows({ ...f.options, input: { identityMappings } });
+  assert.ok(plan.blockers.length > 0);
+  assert.equal(state.summary.total, 1);
+  assert.equal(f.writes.length, 0);
+});
