@@ -4,24 +4,25 @@ import test from 'node:test';
 import { readFile } from 'node:fs/promises';
 const source = await readFile(new URL('../public/check-in-admin.js', import.meta.url), 'utf8');
 const settle = async () => { for(let i=0;i<4;i++) await new Promise(setImmediate); };
-function harness({ blockers = [], unresolved = [], applyGate, reviewGate, writeReady = true } = {}) {
-  const elements = new Map(), requests = [];
+function harness({ blockers = [], unresolved = [], applyGate, reviewGate, writeReady = true, warnings = [], participants = [], applyError } = {}) {
+  const elements = new Map(), requests = [], timers = [];
   const el = (id) => {
     if(!elements.has(id)) elements.set(id,{id,value:id==='ciFilter'?'all':id==='ciSort'?'bib':'',innerHTML:'',textContent:'',dataset:{},style:{},hidden:false,disabled:false,checked:false,events:{},classList:{toggle(){}},setAttribute(){},addEventListener(name,fn){this.events[name]=fn;},querySelectorAll(){return [];}});
     return elements.get(id);
   };
   const document={getElementById:el,querySelectorAll:()=>[],activeElement:null,body:{classList:{toggle(){}}},hidden:false,addEventListener(){}};
   const window={addEventListener(){},matchMedia:()=>({matches:false})};
-  vm.runInContext(source,vm.createContext({document,window,setInterval:()=>1,clearInterval(){},crypto:{randomUUID:()=> 'unique-operation'}}));
+  vm.runInContext(source,vm.createContext({document,window,setInterval:(callback)=>{timers.push(callback);return timers.length;},clearInterval(){},crypto:{randomUUID:()=> 'unique-operation'}}));
   const request=async(path,opts={})=>{
     const input=opts.body?JSON.parse(opts.body):null; requests.push({path,input});
-    if(!input) return {raceId: new URL(`https://test/${path}`).searchParams.get('raceId'),participants:[],summary:{total:0},warnings:[],writeReady,checkInOpen:true,snapshotVersion:'snapshot-1'};
+    if(!input) return {raceId: new URL(`https://test/${path}`).searchParams.get('raceId'),participants,summary:{total:participants.length},warnings,writeReady,checkInOpen:true,snapshotVersion:'snapshot-1'};
     if(!input.apply && reviewGate) await reviewGate;
     if(input.apply && applyGate) await applyGate;
+    if(input.apply && applyError) throw applyError;
     return {raceId:input.raceId,dryRun:!input.apply,planVersion:'reviewed-plan',totalEligible:12,totalProjection:12,unassigned:0,blockers,unresolved,required:[],signedCount:12,identityReview:[{rawRow:2,assignmentRow:3,checkInRow:4,first:'PRIVATE_NAME',email:'PRIVATE_EMAIL',issues:['PRIVATE_DETAIL']}]};
   };
   const controller=window.createCheckInAdmin({request,raceAdminApi:p=>p,showLogin(){throw new Error('unexpected login');}});
-  return {el,requests,controller};
+  return {el,requests,controller,timers};
 }
 test('reviewed setup applies its exact mappings/version once and clears approval', async () => {
  let release; const h=harness({applyGate:new Promise(r=>release=r)}); h.controller.setContext({id:'r1',name:'Staging'},true);await settle();
@@ -61,4 +62,45 @@ test('uninitialized read-only roster still permits reviewed row initialization',
   assert.equal(h.el('ciApplySetup').disabled, false);
   await h.el('ciApplySetup').onclick();
   assert.equal(h.requests.filter((request) => request.input?.apply).length, 1);
+});
+
+
+test('setup pauses polling but successful apply still reloads authoritative roster', async () => {
+  let release;
+  const h = harness({ applyGate: new Promise((resolve) => { release = resolve; }) });
+  h.controller.setContext({ id: 'r1', name: 'Staging' }, true);
+  await settle(); await h.el('ciReviewRows').onclick();
+  h.el('ciSetupConfirm').checked = true;
+  const pending = h.el('ciApplySetup').onclick();
+  const before = h.requests.length;
+  h.timers.at(-1)(); await settle();
+  assert.equal(h.requests.length, before, 'ordinary poll must not compete with setup lock');
+  release(); await pending;
+  assert.equal(h.requests.length, before + 1, 'successful apply loads a fresh roster');
+});
+
+test('curated setup HTTP failures remain actionable plain text and clear approval', async () => {
+  const h = harness({ applyError: Object.assign(new Error('Source range <review> changed'), { status: 409 }) });
+  h.controller.setContext({ id: 'r1', name: 'Staging' }, true);
+  await settle(); await h.el('ciReviewRows').onclick();
+  h.el('ciSetupConfirm').checked = true; await h.el('ciApplySetup').onclick();
+  assert.match(h.el('ciReadinessResult').textContent, /HTTP 409.*Source range <review> changed/);
+  assert.equal(h.el('ciSetupApproval').hidden, true);
+});
+
+test('only pre-initialization row noise is aggregated; post-init errors stay visible', async () => {
+  const issues = ['Athlete has no verified keyed check-in row', 'Registration or assignment changed; refresh this athlete’s keyed row before check-in.', 'Missing bib, heat or start assignment'];
+  const person = { participantKey: 'synthetic', first: 'Synthetic', last: 'Registration', bib: '', issues, registrationChange: { from: {}, to: {} } };
+  const warnings = ['Stable keyed check-in rows have not been initialized and reviewed.', 'Unmapped check-in row 2; reconciliation is required.'];
+  const h = harness({ warnings, participants: [person], writeReady: false });
+  h.controller.setContext({ id: 'r1', name: 'Staging' }, true); await settle();
+  assert.match(h.el('ciMessage').textContent, /Check-in setup is required/);
+  assert.doesNotMatch(h.el('ciMessage').textContent, /Unmapped check-in row/);
+  assert.match(h.el('ciSourceWarningsList').innerHTML, /Unmapped check-in row/);
+  assert.doesNotMatch(h.el('ciRows').innerHTML, /no verified keyed|Registration or assignment changed|Review updated details/);
+  assert.match(h.el('ciRows').innerHTML, /Missing bib, heat or start assignment/);
+  const initialized = harness({ warnings: ['Check-in row integrity changed at row 2; reconciliation is required.'], participants: [person] });
+  initialized.controller.setContext({ id: 'r1', name: 'Staging' }, true); await settle();
+  assert.match(initialized.el('ciMessage').textContent, /integrity changed/);
+  assert.match(initialized.el('ciRows').innerHTML, /no verified keyed|Registration or assignment changed/);
 });

@@ -63,8 +63,19 @@
       const fields = [['name', 'Athlete'], ['bib', 'Bib'], ['heatName', 'Heat'], ['start', 'Start'], ['division', 'Division'], ['shirtSize', 'Shirt']];
       return `<dl class="ci-change-list">${fields.filter(([key]) => String(change.from?.[key] || '') !== String(change.to?.[key] || '')).map(([key, label]) => `<div><dt>${label}</dt><dd>${escape(change.from?.[key] || 'Not provided')} → <strong>${escape(change.to?.[key] || 'Not provided')}</strong></dd></div>`).join('')}</dl><p class="ci-muted">Copies current registration and heat data into this athlete’s existing keyed check-in row. No registration is edited here.</p>`;
     }
+    const uninitializedRoster = () => (roster?.warnings || []).some((warning) => warning === 'Stable keyed check-in rows have not been initialized and reviewed.');
+    const displayedIssues = (person) => (person.issues || []).filter((issue) => !uninitializedRoster() || ![
+      'Athlete has no verified keyed check-in row',
+      'Registration or assignment changed; refresh this athlete’s keyed row before check-in.',
+    ].includes(issue));
+    function operationalWarnings() {
+      const warnings = roster?.warnings || [];
+      if (!uninitializedRoster()) return warnings.join(' ');
+      const distinct = warnings.filter((warning) => warning !== 'Stable keyed check-in rows have not been initialized and reviewed.' && !/^Unmapped check-in row \d+; reconciliation is required\.$/.test(warning));
+      return `Check-in setup is required. Review and initialize keyed rows under Advanced check-in setup and reconciliation. ${distinct.join(' ')}`;
+    }
     function refreshButton(person) {
-      return person.registrationChange && !person.checkedIn ? `<button type="button" class="ci-button ci-ghost ci-refresh-details" data-ci-action="refresh-details" data-person="${escape(person.participantKey)}" ${!canWrite() || busyKey ? 'disabled' : ''}>Review updated details</button>` : '';
+      return person.registrationChange && !person.checkedIn && !uninitializedRoster() ? `<button type="button" class="ci-button ci-ghost ci-refresh-details" data-ci-action="refresh-details" data-person="${escape(person.participantKey)}" ${!canWrite() || busyKey ? 'disabled' : ''}>Review updated details</button>` : '';
     }
     function buttons(person) {
       const key = escape(person.participantKey);
@@ -76,6 +87,10 @@
     }
     function renderRoster() {
       status(); setupButtonState();
+      const warnings = roster?.warnings || [];
+      $('ciSourceWarnings').hidden = !warnings.length;
+      $('ciSourceWarningsTitle').textContent = `${warnings.length} detailed source check(s)`;
+      $('ciSourceWarningsList').innerHTML = `<ul>${warnings.map((warning) => `<li>${escape(warning)}</li>`).join('')}</ul>`;
       const summary = roster?.summary;
       const metrics = [['Total registered', summary?.total, ''], ['Checked in', summary?.checkedIn, 'ci-green'], ['Remaining', summary?.remaining, ''], ['Missing waivers', summary?.missingWaivers, 'ci-red']];
       $('ciMetrics').innerHTML = metrics.map(([label, value, tone]) => `<div class="ci-metric"><span>${label}</span><strong class="${tone}">${value ?? '—'}</strong></div>`).join('');
@@ -87,11 +102,11 @@
       preserveFocus(() => {
         $('ciRows').innerHTML = visible.map((person) => {
           const { waiver, action } = buttons(person);
-          return `<tr><td><strong>${escape(nameOf(person))}</strong><small>${escape(person.division || 'Division not provided')}</small>${(person.issues || []).map((issue) => `<small class="ci-row-issues">${escape(issue)}</small>`).join('')}${refreshButton(person)}</td><td class="ci-bib">${escape(person.bib || 'Not assigned')}</td><td>${escape(person.heatName || (person.heatNumber ? `Heat ${person.heatNumber}` : 'Not assigned'))}<small>${escape(person.start || person.startTime || 'Start not assigned')}</small></td><td>${escape(person.shirtSize || 'Not provided')}</td><td>${waiver}</td><td>${action}</td></tr>${pending?.key === person.participantKey ? `<tr><td colspan="6">${confirmation(person)}</td></tr>` : ''}`;
+          return `<tr><td><strong>${escape(nameOf(person))}</strong><small>${escape(person.division || 'Division not provided')}</small>${displayedIssues(person).map((issue) => `<small class="ci-row-issues">${escape(issue)}</small>`).join('')}${refreshButton(person)}</td><td class="ci-bib">${escape(person.bib || 'Not assigned')}</td><td>${escape(person.heatName || (person.heatNumber ? `Heat ${person.heatNumber}` : 'Not assigned'))}<small>${escape(person.start || person.startTime || 'Start not assigned')}</small></td><td>${escape(person.shirtSize || 'Not provided')}</td><td>${waiver}</td><td>${action}</td></tr>${pending?.key === person.participantKey ? `<tr><td colspan="6">${confirmation(person)}</td></tr>` : ''}`;
         }).join('') || `<tr><td colspan="6" class="ci-empty">${roster ? 'No matching athletes.' : 'Loading athletes…'}</td></tr>`;
         $('ciMobileCards').innerHTML = visible.map((person) => {
           const { waiver, action } = buttons(person);
-          return `<article class="ci-mobile-card"><div class="ci-mobile-head"><div><strong>${escape(nameOf(person))}</strong><small>${escape(person.division || 'Division not provided')}</small></div><strong>Bib ${escape(person.bib || '—')}</strong></div><div class="ci-mobile-detail"><span>${escape(person.heatName || (person.heatNumber ? `Heat ${person.heatNumber}` : 'Heat not assigned'))} · ${escape(person.start || person.startTime || 'Start not assigned')}</span><span>Shirt ${escape(person.shirtSize || 'Not provided')}</span></div>${(person.issues || []).map((issue) => `<small class="ci-row-issues">${escape(issue)}</small>`).join('')}${refreshButton(person)}<div class="ci-mobile-foot">${waiver}<div>${action}</div></div>${confirmation(person)}</article>`;
+          return `<article class="ci-mobile-card"><div class="ci-mobile-head"><div><strong>${escape(nameOf(person))}</strong><small>${escape(person.division || 'Division not provided')}</small></div><strong>Bib ${escape(person.bib || '—')}</strong></div><div class="ci-mobile-detail"><span>${escape(person.heatName || (person.heatNumber ? `Heat ${person.heatNumber}` : 'Heat not assigned'))} · ${escape(person.start || person.startTime || 'Start not assigned')}</span><span>Shirt ${escape(person.shirtSize || 'Not provided')}</span></div>${displayedIssues(person).map((issue) => `<small class="ci-row-issues">${escape(issue)}</small>`).join('')}${refreshButton(person)}<div class="ci-mobile-foot">${waiver}<div>${action}</div></div>${confirmation(person)}</article>`;
         }).join('') || `<p class="ci-empty">${roster ? 'No matching athletes.' : 'Loading athletes…'}</p>`;
       });
       $('ciFoot').textContent = roster ? `Showing ${visible.length} of ${rows().length} athletes` : '';
@@ -108,7 +123,7 @@
         roster = data; stale = false; rosterFailures = 0; rosterRetryAt = 0;
         if (pending && rows().find((p) => p.participantKey === pending.key)?.version !== pending.version) {
           pending = null; message('This athlete changed on another device. Review the latest status before confirming again.', true);
-        } else if (!busyKey) message((data.warnings || []).join(' '));
+        } else if (!busyKey) message(operationalWarnings());
         $('ciRetry').hidden = true;
         renderRoster(); renderAthleteOptions();
       } catch (error) {
@@ -281,6 +296,12 @@
       }
       return mappings;
     }
+    function setupError(error, fallback) {
+      const status = Number(error.status);
+      return Number.isInteger(status) && status >= 400 && status <= 599
+        ? `${fallback} (HTTP ${status}): ${error.message || 'Request rejected'}. Refresh and review again before applying.`
+        : `${fallback}. Refresh and review again before applying.`;
+    }
     async function reviewReadiness(kind) {
       if (!active || !race || setupBusy) return;
       clearSetupReview();
@@ -309,8 +330,8 @@
         }
       } catch (error) {
         if (current(id, generation) && revision === setupRevision) {
-          clearSetupReview('Setup review failed. Refresh and review again.');
-          // Setup service messages can contain athlete details; show only a safe action error.
+          clearSetupReview(setupError(error, 'Setup review failed'));
+          // clearSetupReview writes curated HTTP errors with textContent, never HTML.
           if (error.status === 401) showLogin('Your admin session expired. Sign in again.');
         }
       } finally { if (current(id, generation)) { setupBusy = false; setupButtonState(); } }
@@ -331,7 +352,7 @@
         stale = true; await loadRoster();
       } catch (error) {
         if (current(id, generation)) {
-          clearSetupReview('Setup could not be verified. Refresh and run a new review before trying again.');
+          clearSetupReview(setupError(error, 'Setup could not be verified'));
           if (error.status === 401) showLogin('Your admin session expired. Sign in again.');
         }
       } finally { if (current(id, generation)) { setupBusy = false; setupButtonState(); } }
@@ -369,8 +390,8 @@
     $('ciResend').onclick = () => askEmailAction('resend');
     const campaignClick = (event) => { const button = event.target.closest('[data-email-action]'); if (button && !button.disabled) askEmailAction(button.dataset.emailAction, button.dataset.campaign, button.dataset.participant); };
     $('ciCampaigns').onclick = campaignClick; $('ciEmailLog').onclick = campaignClick;
-    document.addEventListener('visibilitychange', () => { if (!document.hidden && active) { loadRoster(); if (subtab === 'emails') loadEmails(); } });
-    window.addEventListener('focus', () => { if (active && !document.hidden) { loadRoster(); if (subtab === 'emails') loadEmails(); } });
+    document.addEventListener('visibilitychange', () => { if (!document.hidden && active && !setupBusy) { loadRoster(); if (subtab === 'emails') loadEmails(); } });
+    window.addEventListener('focus', () => { if (active && !document.hidden && !setupBusy) { loadRoster(); if (subtab === 'emails') loadEmails(); } });
     return {
       setContext(nextRace, nextActive) {
         const changed = nextRace?.id !== race?.id;
@@ -382,7 +403,7 @@
         $('ciRaceName').textContent = race.name;
         $('ciRaceDates').textContent = race.id === 'miami-2026-12-20' ? 'December 19–20 · Saturday ~8 AM–4 PM · Sunday ~6–10 AM ET · Open/close in Overview' : `${race.date} · Check-in management · Open/close in Overview`;
         message(''); renderRoster(); selectSubtab(subtab); loadRoster();
-        timer = setInterval(() => { if (!document.hidden && active && !busyKey && !emailBusy) { if (Date.now() >= rosterRetryAt) loadRoster(); if (subtab === 'emails' && Date.now() >= emailRetryAt) loadEmails(); } }, 8000);
+        timer = setInterval(() => { if (!document.hidden && active && !busyKey && !emailBusy && !setupBusy) { if (Date.now() >= rosterRetryAt) loadRoster(); if (subtab === 'emails' && Date.now() >= emailRetryAt) loadEmails(); } }, 8000);
       },
       refresh() { if (active) { loadRoster(); if (subtab === 'emails') loadEmails(); } },
     };
