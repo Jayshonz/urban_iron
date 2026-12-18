@@ -18,7 +18,7 @@
     const $ = (id) => document.getElementById(id);
     let race = null, active = false, subtab = 'athletes', epoch = 0, timer = null, loading = false, emailLoading = false;
     let roster = null, emailData = null, stale = true, pending = null, busyKey = '', emailBusy = false, previewSequence = 0;
-    let setupReview = null, setupBusy = false, setupRevision = 0;
+    let setupReview = null, setupBusy = false, setupRevision = 0, rosterRevision = 0;
     const SETUP_REVIEW_MAX_AGE_MS = 5 * 60 * 1000;
     let rosterFailures = 0, emailFailures = 0, rosterRetryAt = 0, emailRetryAt = 0;
     const message = (text, error = false) => { $('ciMessage').textContent = text; $('ciMessage').className = `admin-message${error ? ' error-text' : ''}`; };
@@ -113,11 +113,11 @@
     }
     async function loadRoster() {
       if (!active || !race || loading) return;
-      const id = race.id, generation = epoch;
+      const id = race.id, generation = epoch, revision = rosterRevision;
       loading = true;
       try {
         const data = await request(`${raceAdminApi('admin-check-in')}?raceId=${encodeURIComponent(id)}`);
-        if (!current(id, generation)) return;
+        if (!current(id, generation) || revision !== rosterRevision) return;
         if (data.raceId !== id) throw new Error('Race mismatch. Refresh before using check-in.');
         if (setupReview && roster?.snapshotVersion && data.snapshotVersion !== roster.snapshotVersion) clearSetupReview('Race data changed. Review the current setup again before applying.');
         roster = data; stale = false; rosterFailures = 0; rosterRetryAt = 0;
@@ -127,7 +127,7 @@
         $('ciRetry').hidden = true;
         renderRoster(); renderAthleteOptions();
       } catch (error) {
-        if (!current(id, generation)) return;
+        if (!current(id, generation) || revision !== rosterRevision) return;
         stale = true; rosterFailures += 1; rosterRetryAt = Date.now() + Math.min(60000, 8000 * 2 ** (rosterFailures - 1)); fail(error); renderRoster(); emailButtonState();
       } finally { if (generation === epoch) loading = false; }
     }
@@ -135,7 +135,8 @@
       if (!canWrite() || busyKey) return;
       const id = race.id, generation = epoch;
       const expectedVersion = pending?.key === person.participantKey ? pending.version : person.version;
-      busyKey = person.participantKey; renderRoster();
+      rosterRevision += 1; busyKey = person.participantKey; renderRoster();
+      message(action === 'check' ? `Saving check-in for ${nameOf(person)}…` : 'Saving change…');
       try {
         const waiver = action.startsWith('waiver-');
         const data = await request(raceAdminApi(waiver ? 'admin-check-in-waiver' : 'admin-check-in'), { method: 'PATCH', body: JSON.stringify({ raceId: id, participantKey: person.participantKey, expectedVersion, operationId: operation(), ...(action === 'refresh-details' ? { action, confirmation: true } : waiver ? { desiredWaiverStatus: action === 'waiver-signed' ? 'signed' : 'required', confirmation: true } : { desiredCheckedIn: action === 'check', confirmation: action === 'undo' }) }) });
@@ -149,7 +150,7 @@
         pending = null; stale = true; fail(error);
         if (error.status === 409) message('This athlete changed on another device. Refreshing; review their status and try again.', true);
       } finally {
-        if (current(id, generation)) { busyKey = ''; renderRoster(); await loadRoster(); if (document.activeElement === document.body) focusPerson(person.participantKey, person.checkedIn && action === 'undo' ? 'check' : action === 'check' ? 'undo' : action === 'waiver-signed' || action === 'refresh-details' ? 'check' : 'waiver-signed'); }
+        if (current(id, generation)) { busyKey = ''; renderRoster(); if (stale) await loadRoster(); if (document.activeElement === document.body) focusPerson(person.participantKey, person.checkedIn && action === 'undo' ? 'check' : action === 'check' ? 'undo' : action === 'waiver-signed' || action === 'refresh-details' ? 'check' : 'waiver-signed'); }
       }
     }
     function rowAction(event) {
@@ -391,7 +392,7 @@
     const campaignClick = (event) => { const button = event.target.closest('[data-email-action]'); if (button && !button.disabled) askEmailAction(button.dataset.emailAction, button.dataset.campaign, button.dataset.participant); };
     $('ciCampaigns').onclick = campaignClick; $('ciEmailLog').onclick = campaignClick;
     function backgroundRefreshAllowed() {
-      if (setupBusy) return false;
+      if (setupBusy || busyKey) return false;
       if (setupReview && Date.now() - setupReview.reviewedAt > SETUP_REVIEW_MAX_AGE_MS) {
         clearSetupReview('Setup review expired. Run a fresh review before applying.');
         setupButtonState();

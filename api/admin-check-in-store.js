@@ -287,8 +287,13 @@ function mappingIntegrity(sources, race, roster) {
   return { keys, issues: [...new Set(issues)] };
 }
 
-async function buildState({ sheets, race, runtime, now }) {
-  const sources = await readCheckInSources({ sheets, race });
+async function buildState(options) {
+  const sources = await readCheckInSources(options);
+  return buildStateFromSources({ ...options, sources });
+}
+
+// Reuse the authoritative post-write Sheets snapshot when only coordinator records changed.
+async function buildStateFromSources({ race, runtime, now, sources }) {
   const roster = parseCheckInRoster(race, sources);
   const integrity = mappingIntegrity(sources, race, roster);
   const [waivers, audits, operations] = runtime ? await Promise.all([runtime.list('waivers'), runtime.list('check-in-state'), runtime.list('operations')]) : [[], [], []];
@@ -391,8 +396,10 @@ function operationSignature(raceId, kind, input) {
   return hash([raceId, kind, input.participantKey, kind === 'waiver' ? input.desiredWaiverStatus : input.desiredCheckedIn]);
 }
 
-async function finishResult(options, participantKey, extra = {}) {
-  const state = await loadAdminCheckIn(options);
+async function finishResult(options, participantKey, extra = {}, verifiedSources) {
+  const state = verifiedSources
+    ? (await buildStateFromSources({ ...options, sources: verifiedSources })).state
+    : await loadAdminCheckIn(options);
   return { ...state, participant: state.participants.find((person) => person.participantKey === participantKey), ...extra };
 }
 
@@ -466,7 +473,7 @@ async function mutateState({ sheets, race, runtime, input, now }, kind) {
     });
   }
   await runtime.set('operations', input.operationId, { ...intent, status: 'complete', completedAt: timestamp });
-  return finishResult(options, person.participantKey);
+  return finishResult(options, person.participantKey, {}, verified.sources);
 }
 
 function initializationPlan(race, sources, identityMappings = []) {
