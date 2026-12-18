@@ -18,7 +18,7 @@
     const $ = (id) => document.getElementById(id);
     let race = null, active = false, subtab = 'athletes', epoch = 0, timer = null, loading = false, emailLoading = false;
     let roster = null, emailData = null, stale = true, pending = null, busyKey = '', emailBusy = false, previewSequence = 0;
-    let setupReview = null, setupBusy = false, setupRevision = 0, rosterRevision = 0;
+    let setupReview = null, setupBusy = false, setupRevision = 0, rosterRevision = 0, emailError = '';
     const SETUP_REVIEW_MAX_AGE_MS = 5 * 60 * 1000;
     let rosterFailures = 0, emailFailures = 0, rosterRetryAt = 0, emailRetryAt = 0;
     const message = (text, error = false) => { $('ciMessage').textContent = text; $('ciMessage').className = `admin-message${error ? ' error-text' : ''}`; };
@@ -112,9 +112,9 @@
       $('ciFoot').textContent = roster ? `Showing ${visible.length} of ${rows().length} athletes` : '';
     }
     async function loadRoster() {
-      if (!active || !race || loading) return;
+      if (!active || !race || loading || emailLoading || emailBusy || busyKey) return;
       const id = race.id, generation = epoch, revision = rosterRevision;
-      loading = true;
+      loading = true; emailButtonState();
       try {
         const data = await request(`${raceAdminApi('admin-check-in')}?raceId=${encodeURIComponent(id)}`);
         if (!current(id, generation) || revision !== rosterRevision) return;
@@ -129,7 +129,12 @@
       } catch (error) {
         if (!current(id, generation) || revision !== rosterRevision) return;
         stale = true; rosterFailures += 1; rosterRetryAt = Date.now() + Math.min(60000, 8000 * 2 ** (rosterFailures - 1)); fail(error); renderRoster(); emailButtonState();
-      } finally { if (generation === epoch) loading = false; }
+      } finally {
+        if (generation === epoch) {
+          loading = false; emailButtonState();
+          if (current(id, generation) && subtab === 'emails' && !emailBusy && Date.now() >= emailRetryAt) loadEmails();
+        }
+      }
     }
     async function mutate(person, action) {
       if (!canWrite() || busyKey) return;
@@ -181,34 +186,35 @@
     const productionReady = () => emailReady() && !(emailData?.configuration?.blockingReasons || []).length;
     function emailButtonState() {
       const selected = Boolean($('ciEmailAthlete').value);
+      const busy = emailBusy || emailLoading || loading;
       const launched = (emailData?.campaigns || []).some((campaign) => campaign.armed);
-      $('ciPreview').disabled = !selected || emailBusy;
-      $('ciTest').disabled = !selected || emailBusy || !testReady();
-      $('ciResend').disabled = !selected || emailBusy || !productionReady() || !launched;
+      $('ciPreview').disabled = !selected || busy;
+      $('ciTest').disabled = !selected || busy || !testReady();
+      $('ciResend').disabled = !selected || busy || !productionReady() || !launched;
       document.querySelectorAll('[data-email-action]').forEach((button) => {
         const action = button.dataset.emailAction;
         const campaign = emailData?.campaigns?.find((item) => item.campaignId === button.dataset.campaign);
-        button.disabled = emailBusy || !emailData || (!['pause', 'cancel'].includes(action) && (!productionReady() || ['send-now', 'retry', 'resume'].includes(action) && !campaign?.armed));
+        button.disabled = busy || !emailData || (!['pause', 'cancel'].includes(action) && (!productionReady() || ['send-now', 'retry', 'resume'].includes(action) && !campaign?.armed));
       });
     }
     function renderEmails() {
       const config = emailData?.configuration;
-      $('ciEmailConfig').textContent = config ? `${config.provider ? `Delivery: ${config.provider}. ` : ''}${config.from ? `From: ${config.from}. ` : ''}${config.replyTo ? `Reply-To: ${config.replyTo}. ` : ''}` + (config.blockingReasons?.length ? config.blockingReasons.join(' ') : `${config.enabled ? 'Email sending enabled.' : 'Email sending is disabled.'}`) : 'Loading email configuration…';
+      $('ciEmailConfig').textContent = config ? `${config.provider ? `Delivery: ${config.provider}. ` : ''}${config.from ? `From: ${config.from}. ` : ''}${config.replyTo ? `Reply-To: ${config.replyTo}. ` : ''}` + (config.blockingReasons?.length ? config.blockingReasons.join(' ') : `${config.enabled ? 'Email sending enabled.' : 'Email sending is disabled.'}`) : emailError || 'Loading email configuration…';
       $('ciCampaigns').innerHTML = (emailData?.campaigns || []).map((campaign) => `<article class="ci-job"><div class="ci-job-heading"><h5>${escape(campaign.name || campaign.campaignId)}</h5><span class="ci-pill">${escape(campaign.state || 'Draft')}</span></div><p>${escape(campaign.scheduledLabel || dateTime(campaign.scheduledAt))}</p><p class="ci-muted">Unchecked-in athletes only · Audience evaluated at send time</p><p>${campaign.eligibleCount ?? '—'} currently eligible · ${campaign.invalidCount ?? '—'} need attention</p><p class="ci-muted">${campaign.armed ? 'Approved for scheduled sending' : 'Launch approval required'}</p><p class="ci-muted">${campaign.counts?.accepted ?? 0} accepted · ${campaign.counts?.failed ?? 0} failed · ${campaign.counts?.unknown ?? 0} unknown · ${campaign.counts?.skipped ?? 0} skipped</p><div class="ci-actions">${!['completed', 'completed with errors', 'cancelled'].includes(String(campaign.state).toLowerCase()) ? `${String(campaign.state).toLowerCase() !== 'sending' ? `<button type="button" class="ci-button ci-ghost" data-email-action="send-now" data-campaign="${escape(campaign.campaignId)}">Send now</button>` : ''}<button type="button" class="ci-button ci-ghost" data-email-action="${String(campaign.state).toLowerCase() === 'paused' ? 'resume' : 'pause'}" data-campaign="${escape(campaign.campaignId)}">${String(campaign.state).toLowerCase() === 'paused' ? 'Resume' : 'Pause'}</button><button type="button" class="ci-button ci-ghost" data-email-action="cancel" data-campaign="${escape(campaign.campaignId)}">Cancel</button>${!campaign.armed && String(campaign.state).toLowerCase() !== 'sending' ? `<button type="button" class="ci-button" data-email-action="arm" data-campaign="${escape(campaign.campaignId)}">Approve launch</button>` : ''}` : ''}</div></article>`).join('') || '<p class="ci-empty">No campaigns configured for this race.</p>';
       const log = emailData?.log || [];
       $('ciEmailLog').innerHTML = log.length ? `<table><thead><tr><th>Time (ET)</th><th>Campaign / athlete</th><th>Outcome</th><th>Details</th></tr></thead><tbody>${log.map((entry) => `<tr><td>${escape(dateTime(entry.at))}</td><td>${escape(entry.campaignId || 'Individual')}${entry.provider ? ` · ${escape(entry.provider)}` : ''}<br>${escape(entry.name || entry.bib || '')}</td><td>${escape(entry.status)}</td><td>${escape(entry.reason || '')}${entry.canRetry ? `<button type="button" class="ci-button ci-ghost" data-email-action="retry" data-campaign="${escape(entry.campaignId)}" data-participant="${escape(entry.participantKey)}">Retry confirmed failure</button>` : ''}</td></tr>`).join('')}</tbody></table>` : '<p class="ci-muted">No delivery attempts recorded.</p>';
       renderAthleteOptions(); emailButtonState();
     }
     async function loadEmails() {
-      if (!active || !race || subtab !== 'emails' || emailLoading) return;
-      const id = race.id, generation = epoch; emailLoading = true;
+      if (!active || !race || subtab !== 'emails' || emailLoading || loading) return;
+      const id = race.id, generation = epoch; emailLoading = true; emailButtonState();
       try {
         const data = await request(`${raceAdminApi('admin-check-in-email')}?raceId=${encodeURIComponent(id)}`);
         if (!current(id, generation)) return;
         if (data.raceId !== id) throw new Error('Email race mismatch. Refresh before sending.');
-        emailData = data; emailFailures = 0; emailRetryAt = 0; renderEmails();
-      } catch (error) { if (current(id, generation)) { emailData = null; emailFailures += 1; emailRetryAt = Date.now() + Math.min(60000, 8000 * 2 ** (emailFailures - 1)); renderEmails(); fail(error); } }
-      finally { if (generation === epoch) emailLoading = false; }
+        emailData = data; emailError = ''; emailFailures = 0; emailRetryAt = 0; renderEmails();
+      } catch (error) { if (current(id, generation)) { emailData = null; emailError = error.message || 'Unable to load email configuration. Retry after refreshing.'; emailFailures += 1; emailRetryAt = Date.now() + Math.min(60000, 8000 * 2 ** (emailFailures - 1)); renderEmails(); fail(error); } }
+      finally { if (generation === epoch) { emailLoading = false; emailButtonState(); } }
     }
     async function emailAction(action, extra = {}) {
       if (!active || !race || emailBusy) return;
@@ -392,7 +398,7 @@
     const campaignClick = (event) => { const button = event.target.closest('[data-email-action]'); if (button && !button.disabled) askEmailAction(button.dataset.emailAction, button.dataset.campaign, button.dataset.participant); };
     $('ciCampaigns').onclick = campaignClick; $('ciEmailLog').onclick = campaignClick;
     function backgroundRefreshAllowed() {
-      if (setupBusy || busyKey) return false;
+      if (setupBusy || busyKey || emailBusy || emailLoading) return false;
       if (setupReview && Date.now() - setupReview.reviewedAt > SETUP_REVIEW_MAX_AGE_MS) {
         clearSetupReview('Setup review expired. Run a fresh review before applying.');
         setupButtonState();
@@ -406,7 +412,7 @@
         const changed = nextRace?.id !== race?.id;
         document.body.classList.toggle('check-in-active', Boolean(nextActive && nextRace));
         if (!changed && active === nextActive) return;
-        ++epoch; clearSetupReview(); setupBusy = false; setupButtonState(); stale = true; clearInterval(timer); timer = null; loading = false; emailLoading = false; rosterFailures = 0; emailFailures = 0; rosterRetryAt = 0; emailRetryAt = 0; busyKey = ''; emailBusy = false; pending = null; active = nextActive; race = nextRace;
+        ++epoch; clearSetupReview(); setupBusy = false; setupButtonState(); stale = true; clearInterval(timer); timer = null; loading = false; emailLoading = false; rosterFailures = 0; emailFailures = 0; rosterRetryAt = 0; emailRetryAt = 0; busyKey = ''; emailBusy = false; emailError = ''; pending = null; active = nextActive; race = nextRace;
         if (changed) { roster = null; emailData = null; stale = true; subtab = 'athletes'; $('ciSearch').value = ''; $('ciFilter').value = 'all'; $('ciSort').value = 'bib'; $('ciEmailSearch').value = ''; $('ciPreviewFrame').srcdoc = ''; $('ciPreviewFrame').hidden = true; $('ciPreviewEmpty').hidden = false; $('ciPreviewSubject').textContent = ''; $('ciEmailConfirmation').hidden = true; $('ciReadinessResult').textContent = ''; $('ciReadiness').open = false; $('ciIdentityMappings').value = '';  $('ciReviewRows').disabled = false; $('ciReviewWaivers').disabled = false; }
         if (!active || !race) return;
         $('ciRaceName').textContent = race.name;
