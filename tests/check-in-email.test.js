@@ -7,7 +7,7 @@ import { sendCheckInEmail } from '../api/check-in-email-transport.js';
 const race = { id: 'miami-2026-12-20', name: 'Urban Iron Miami', date: '2026-12-20' };
 const athlete = (key = 'a') => ({ participantKey: key, first: 'Alex', last: `Athlete ${key}`, email: `${key}@example.test`, bib: '001', heatNumber: '2', heatName: 'Open', start: '7:15 AM', division: 'Open', shirtSize: 'M', checkedIn: false, waiverStatus: 'required', issues: [] });
 const env = { CHECK_IN_EMAIL_PORTAL_PASSWORDS_JSON: JSON.stringify({[race.id]:'fixture-access'}), CHECK_IN_EMAIL_ENABLED: 'true', CHECK_IN_EMAIL_FROM_VERIFIED: 'true', CHECK_IN_EMAIL_SCHEDULER_ENABLED: 'true', CHECK_IN_EMAIL_SCHEDULER_VERIFIED: 'true', CRON_SECRET: 'synthetic-cron-secret', CHECK_IN_RESEND_API_KEY: 'synthetic-key', CHECK_IN_EMAIL_FROM: 'Urban Iron <passes@example.test>', CHECK_IN_EMAIL_REPLY_TO: 'staff@example.test' };
-function fixture({ participants = [athlete()], transport, ready = true, released = true, date = '2026-12-19T12:00:00Z', clock, envOverrides = {} } = {}) {
+function fixture({ participants = [athlete()], transport, ready = true, released = true, date = '2026-12-19T13:00:00Z', clock, envOverrides = {} } = {}) {
   const activeEnv = { ...env, ...envOverrides };
   const storage = new Map();
   const sent = [];
@@ -23,7 +23,7 @@ function fixture({ participants = [athlete()], transport, ready = true, released
   let op = 0;
   const action = (body) => service.action(race.id, { confirmation: true, operationId: `operation_${++op}`, ...body });
   const arm = async () => { await action({ action: 'test', participantKey: 'a', testTo: 'jake@urbaniron.co' }); return action({ action: 'arm', campaignId: 'saturday-check-in' }); };
-  return { service, runtime, storage, sent, participants, action, arm, env: activeEnv, withEnv: (nextEnv) => createEmailService({ ...dependencies, env: nextEnv }) };
+  return { service, runtime, storage, sent, participants, action, arm, withLock, env: activeEnv, withEnv: (nextEnv) => createEmailService({ ...dependencies, env: nextEnv }) };
 }
 
 test('template escapes input, preserves leading zeros, text mirrors pass and contains no waiver/recipient details', () => {
@@ -41,7 +41,7 @@ test('all nonblank raw records are candidates independent of payment/status; mis
 });
 test('schedules use exact Miami EST UTC instants and are race scoped', () => {
   const configs = configuredEmailCampaigns(race.id, {});
-  assert.deepEqual(configs.map((c) => c.scheduledAt), ['2026-12-19T12:00:00.000Z', '2026-12-20T10:00:00.000Z']);
+  assert.deepEqual(configs.map((c) => c.scheduledAt), ['2026-12-19T13:00:00.000Z', '2026-12-20T11:00:00.000Z']);
   assert.equal(configuredEmailCampaigns('other-race', {}).length, 0);
 });
 test('test destination must be explicitly entered and only that address receives labeled test', async () => {
@@ -76,8 +76,9 @@ test('fresh per-athlete check-in changes suppress later recipients; missing waiv
 });
 test('Sunday re-reads effective sheet state independently and reversal requalifies future campaign', async () => {
   const participants = [athlete(), { ...athlete('b'), checkedIn: true }];
-  const f = fixture({ participants, date: '2026-12-20T10:00:00Z' });
+  const f = fixture({ participants, date: '2026-12-20T11:00:00Z' });
   await f.action({ action: 'test', participantKey: 'a', testTo: 'jake@urbaniron.co' });
+  await f.action({ action: 'test', campaignId: 'sunday-check-in', participantKey: 'a', testTo: 'jake@urbaniron.co' });
   await f.action({ action: 'arm', campaignId: 'sunday-check-in' });
   participants[0].checkedIn = true; participants[1].checkedIn = false;
   await f.service.processCampaign(race.id, 'sunday-check-in');
@@ -109,7 +110,7 @@ test('provider timeout/5xx ambiguous; 429 confirmed failure; payload cannot add 
   assert.equal(outcome.status, 'accepted'); assert.deepEqual(payload.to, ['a@example.test']); assert.equal(payload.cc, undefined); assert.equal(payload.bcc, undefined);
 });
 test('expired or missed automatic campaigns are paused rather than sending old passes', async () => {
-  const f = fixture({ date: '2026-12-19T15:00:00Z' }); await f.arm();
+  const f = fixture({ date: '2026-12-19T15:01:00Z' }); await f.arm();
   await f.service.processCampaign(race.id, 'saturday-check-in'); assert.equal(f.sent.length, 1);
   assert.equal((await f.service.dashboard(race.id)).campaigns[0].state, 'Paused');
   const expired = fixture({ date: '2026-12-20T16:00:00Z' });
@@ -351,8 +352,9 @@ test('switching provider does not bypass unknown-outcome protection or replay a 
   Object.assign(f.env, { CHECK_IN_EMAIL_PROVIDER: 'sendgrid', CHECK_IN_SENDGRID_API_KEY: 'synthetic-sendgrid-key' });
   await f.action({ action: 'test', participantKey: 'a', testTo: 'jake@urbaniron.co' });
   await assert.rejects(f.action({ action: 'arm', campaignId: 'saturday-check-in' }), /completed/);
+  await f.action({ action: 'test', campaignId: 'sunday-check-in', participantKey: 'a', testTo: 'jake@urbaniron.co' });
   await f.action({ action: 'arm', campaignId: 'sunday-check-in' });
-  await assert.rejects(f.action({ action: 'resend', participantKey: 'a' }), /unknown outcome/);
+  await assert.rejects(f.action({ action: 'resend', campaignId: 'sunday-check-in', participantKey: 'a' }), /unknown outcome/);
   assert.equal((await f.runtime.get('email-attempts', 'saturday-check-in:a')).provider, 'resend');
 });
 
@@ -399,4 +401,30 @@ test('changing portal access details invalidates prior test and launch approval'
  assert.equal(dashboard.campaigns[0].needsReapproval,true); assert.equal(dashboard.campaigns[0].armed,false);
  assert.doesNotMatch(JSON.stringify(dashboard),/fixture-access|fixture-updated/);
  await assert.rejects(changed.action(race.id,{action:'arm',campaignId:'saturday-check-in',confirmation:true,operationId:'new_access_approval'}),/successful test/);
+});
+
+
+test('Saturday and Sunday versions use distinct venue instructions and require independent tests', async () => {
+ const f=fixture();
+ const saturday=await f.action({action:'preview',campaignId:'saturday-check-in',participantKey:'a'});
+ const sunday=await f.action({action:'preview',campaignId:'sunday-check-in',participantKey:'a'});
+ assert.match(saturday.preview.text,/Check in at Solei Beach Club\./);
+ assert.doesNotMatch(saturday.preview.text,/If you didn't/);
+ assert.match(sunday.preview.text,/If you didn't check in at Solei Beach Club, you can check in at Legacy Little River\. Just please arrive at least 25 minutes before your heat\./);
+ assert.doesNotMatch(sunday.preview.text,/Miami Beach/);
+ await f.arm();
+ await assert.rejects(f.action({action:'arm',campaignId:'sunday-check-in'}),/successful test/);
+ await f.action({action:'test',campaignId:'sunday-check-in',participantKey:'a',testTo:'jake@urbaniron.co'});
+ await f.action({action:'arm',campaignId:'sunday-check-in'});
+ assert.equal((await f.service.dashboard(race.id)).campaigns.every(c=>c.testVerified&&c.armed),true);
+ await assert.rejects(f.action({action:'test',campaignId:'foreign-campaign',participantKey:'a',testTo:'jake@urbaniron.co'}),/belonging to this race/);
+});
+
+test('draft and not-yet-due campaigns do not read Sheets during scheduler ticks', async () => {
+ const f=fixture({date:'2026-12-18T12:00:00Z'});
+ let reads=0; const quiet=createEmailService({withLock:f.withLock,loadRace:async()=>{reads++;throw Error('Sheets must remain idle');},loadSnapshot:async()=>{reads++;throw Error('Sheets must remain idle');},env:f.env,now:()=>new Date('2026-12-18T12:00:00Z')});
+ assert.equal((await quiet.processCampaign(race.id,'saturday-check-in')).processed,0);
+ await f.arm();
+ assert.equal((await quiet.processCampaign(race.id,'saturday-check-in')).processed,0);
+ assert.equal(reads,0);
 });

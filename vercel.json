@@ -25,5 +25,6 @@
     "api/admin-check-in-email.js": { "maxDuration": 120 },
     "api/admin-check-in.js": { "maxDuration": 120 },
     "api/admin-check-in-waiver.js": { "maxDuration": 120 }
-  }
+  },
+  "crons": [{ "path": "/api/check-in-email-job", "schedule": "* * * * *" }]
 }

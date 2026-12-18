@@ -4,12 +4,12 @@ import test from 'node:test';
 import { readFile } from 'node:fs/promises';
 const source = await readFile(new URL('../public/check-in-admin.js', import.meta.url), 'utf8');
 const settle = async () => { for(let i=0;i<4;i++) await new Promise(setImmediate); };
-function harness({ blockers = [], unresolved = [], applyGate, reviewGate, writeReady = true, warnings = [], participants = [], applyError, mutationGate, mutationError, rosterGate, emailGate, emailError } = {}) {
+function harness({ blockers = [], unresolved = [], applyGate, reviewGate, writeReady = true, warnings = [], participants = [], applyError, mutationGate, mutationError, rosterGate, emailGate, emailError, campaigns = [] } = {}) {
   const elements = new Map(), requests = [], timers = [], documentEvents = {}, windowEvents = {};
   let clock = Date.now();
   class ClockDate extends Date { static now() { return clock; } }
   const el = (id) => {
-    if(!elements.has(id)) elements.set(id,{id,value:id==='ciFilter'?'all':id==='ciSort'?'bib':'',innerHTML:'',textContent:'',dataset:{},style:{},hidden:false,disabled:false,checked:false,events:{},classList:{toggle(){}},setAttribute(){},addEventListener(name,fn){this.events[name]=fn;},querySelectorAll(){return [];}});
+    if(!elements.has(id)) elements.set(id,{id,value:id==='ciFilter'?'all':id==='ciSort'?'bib':'',innerHTML:'',textContent:'',dataset:{},style:{},hidden:false,disabled:false,checked:false,events:{},classList:{toggle(){}},reportValidity(){return true;},setAttribute(){},addEventListener(name,fn){this.events[name]=fn;},querySelectorAll(){return [];}});
     return elements.get(id);
   };
   const document={getElementById:el,querySelectorAll:()=>[],activeElement:null,body:{classList:{toggle(){}}},hidden:false,addEventListener(name, callback){documentEvents[name]=callback;}};
@@ -20,7 +20,7 @@ function harness({ blockers = [], unresolved = [], applyGate, reviewGate, writeR
     if (!input && path.startsWith('admin-check-in-email?')) {
       if (emailGate) await emailGate;
       if (emailError) throw emailError;
-      return {raceId:new URL(`https://test/${path}`).searchParams.get('raceId'),participants,campaigns:[],log:[],configuration:{configured:true,enabled:true,testReady:true,blockingReasons:[]}};
+      return {raceId:new URL(`https://test/${path}`).searchParams.get('raceId'),participants,campaigns,log:[],configuration:{configured:true,enabled:true,testReady:true,blockingReasons:[]}};
     }
     if (!input && rosterGate) await rosterGate;
     if(!input) return {raceId: new URL(`https://test/${path}`).searchParams.get('raceId'),participants,summary:{total:participants.length},warnings,writeReady,checkInOpen:true,snapshotVersion:'snapshot-1'};
@@ -216,4 +216,16 @@ test('returning to athletes refreshes the roster before permitting check-in', as
  h.el('ciEmailTab').onclick(); await settle(); const before=h.requests.length;
  h.el('ciAthleteTab').onclick(); await settle();
  assert.equal(h.requests.length,before+1); assert.match(h.requests.at(-1).path,/^admin-check-in\?/);
+});
+
+
+test('test send uses the selected email version and version changes clear the old preview', async () => {
+ const h=harness({campaigns:[{campaignId:'saturday-check-in',name:'Saturday'},{campaignId:'sunday-check-in',name:'Sunday'}]});
+ h.controller.setContext({id:'r1',name:'Race'},true); await settle(); h.el('ciEmailTab').onclick(); await settle();
+ h.el('ciEmailAthlete').value='sample'; h.el('ciEmailVersion').value='sunday-check-in'; h.el('ciTestTo').value='jake@urbaniron.co';
+ h.el('ciPreviewFrame').srcdoc='old preview'; h.el('ciPreviewFrame').hidden=false; h.el('ciEmailVersion').onchange();
+ assert.equal(h.el('ciPreviewFrame').hidden,true); assert.equal(h.el('ciPreviewFrame').srcdoc,'');
+ h.el('ciTest').onclick(); await settle();
+ const sent=h.requests.find(r=>r.input?.action==='test').input;
+ assert.equal(sent.campaignId,'sunday-check-in'); assert.equal(sent.participantKey,'sample'); assert.equal(sent.testTo,'jake@urbaniron.co');
 });

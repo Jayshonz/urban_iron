@@ -1,4 +1,4 @@
-export const CHECK_IN_EMAIL_TEMPLATE_VERSION = 'miami-pass-v4';
+export const CHECK_IN_EMAIL_TEMPLATE_VERSION = 'miami-pass-v5';
 export const CHECK_IN_TIMEZONE = 'America/New_York';
 export const DEFAULT_TEST_RECIPIENT = 'jake@urbaniron.co';
 
