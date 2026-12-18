@@ -4,7 +4,7 @@ import test from 'node:test';
 import { readFile } from 'node:fs/promises';
 const source = await readFile(new URL('../public/check-in-admin.js', import.meta.url), 'utf8');
 const settle = async () => { for(let i=0;i<4;i++) await new Promise(setImmediate); };
-function harness({ blockers = [], unresolved = [], applyGate, reviewGate, writeReady = true, warnings = [], participants = [], applyError, mutationGate, mutationError } = {}) {
+function harness({ blockers = [], unresolved = [], applyGate, reviewGate, writeReady = true, warnings = [], participants = [], applyError, mutationGate, mutationError, rosterGate, emailGate, emailError } = {}) {
   const elements = new Map(), requests = [], timers = [], documentEvents = {}, windowEvents = {};
   let clock = Date.now();
   class ClockDate extends Date { static now() { return clock; } }
@@ -17,6 +17,12 @@ function harness({ blockers = [], unresolved = [], applyGate, reviewGate, writeR
   vm.runInContext(source,vm.createContext({document,window,Date:ClockDate,setInterval:(callback)=>{timers.push(callback);return timers.length;},clearInterval(){},crypto:{randomUUID:()=> 'unique-operation'}}));
   const request=async(path,opts={})=>{
     const input=opts.body?JSON.parse(opts.body):null; requests.push({path,input});
+    if (!input && path.startsWith('admin-check-in-email?')) {
+      if (emailGate) await emailGate;
+      if (emailError) throw emailError;
+      return {raceId:new URL(`https://test/${path}`).searchParams.get('raceId'),participants,campaigns:[],log:[],configuration:{configured:true,enabled:true,testReady:true,blockingReasons:[]}};
+    }
+    if (!input && rosterGate) await rosterGate;
     if(!input) return {raceId: new URL(`https://test/${path}`).searchParams.get('raceId'),participants,summary:{total:participants.length},warnings,writeReady,checkInOpen:true,snapshotVersion:'snapshot-1'};
     if(opts.method === 'PATCH' && input.participantKey) {
       if (mutationGate) await mutationGate;
@@ -166,4 +172,29 @@ test('failed check-in still reloads authoritative status instead of claiming suc
   await settle();
   assert.equal(h.requests.length,before+2);
   assert.doesNotMatch(h.el('ciRows').innerHTML,/✓ Done/);
+});
+
+
+test('email tab waits for the current roster refresh before requesting the same race lock', async () => {
+ let release; const h=harness({rosterGate:new Promise(r=>release=r)});
+ h.controller.setContext({id:'r1',name:'Race'},true); h.el('ciEmailTab').onclick(); await settle();
+ assert.equal(h.requests.length,1); assert.equal(h.el('ciTest').disabled,true);
+ release(); await settle();
+ assert.equal(h.requests.length,2); assert.match(h.requests[1].path,/^admin-check-in-email\?/);
+ assert.doesNotMatch(h.el('ciEmailConfig').textContent,/Loading/);
+});
+
+test('an email dashboard request prevents competing timer and focus roster refreshes', async () => {
+ let release; const h=harness({emailGate:new Promise(r=>release=r)});
+ h.controller.setContext({id:'r1',name:'Race'},true); await settle(); h.el('ciEmailTab').onclick(); await settle();
+ const before=h.requests.length; h.timers.at(-1)(); h.windowEvents.focus(); h.documentEvents.visibilitychange(); await settle();
+ assert.equal(h.requests.length,before); assert.equal(h.el('ciPreview').disabled,true);
+ release(); await settle();
+});
+
+test('email dashboard failure remains visible instead of an indefinite loading label', async () => {
+ const h=harness({emailError:new Error('Another race operation is running. Refresh and try again.')});
+ h.controller.setContext({id:'r1',name:'Race'},true); await settle(); h.el('ciEmailTab').onclick(); await settle();
+ assert.match(h.el('ciEmailConfig').textContent,/Another race operation/);
+ assert.doesNotMatch(h.el('ciEmailConfig').textContent,/Loading/);
 });
