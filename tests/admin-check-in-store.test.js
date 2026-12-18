@@ -27,13 +27,14 @@ function fixture({ manual = false, portal = false, rawExtra = [], initialized = 
     async list(namespace) { return [...data].filter(([key]) => key.startsWith(`${namespace}:`)).map(([key, value]) => ({ key: key.slice(namespace.length + 1), value })); },
   };
   const writes = [];
+  let metadataReads = 0;
   const assignedSheetIds = new Map(Object.keys(tables).map((title, sheetId) => [title, sheetId]));
   let nextProtectionId = 1;
   const protections = [];
   const tabs = () => Object.keys(tables).map((title) => ({ properties: { title, sheetId: assignedSheetIds.get(title), gridProperties: { rowCount: 1000, columnCount: 52 } },
     protectedRanges: protections.filter((range) => range.range.sheetId === assignedSheetIds.get(title)) }));
   const sheets = { spreadsheets: {
-    async get() { return { data: { sheets: tabs() } }; },
+    async get() { metadataReads += 1; return { data: { sheets: tabs() } }; },
     values: {
       async get({ range, valueRenderOption }) {
         const tab = /^'([^']+)'!/.exec(range)?.[1];
@@ -92,7 +93,7 @@ function fixture({ manual = false, portal = false, rawExtra = [], initialized = 
     },
   } };
   const options = { sheets, race, runtime };
-  return { tables, runtime, writes, options, protections, async initialize() {
+  return { tables, runtime, writes, options, protections, get metadataReads() { return metadataReads; }, async initialize() {
     const preview = await initializeCheckInRows(options);
     assert.deepEqual(preview.blockers, []);
     if (initialized) {
@@ -498,4 +499,21 @@ test('an explicit unassigned review cannot hide a conflicting assignment Source 
   assert.ok(plan.blockers.length > 0);
   assert.equal(state.summary.total, 1);
   assert.equal(f.writes.length, 0);
+});
+
+
+test('successful check-in returns verified status and committed audit with only two Sheets snapshots', async () => {
+  const f = await fixture().initialize();
+  const athlete = await person(f);
+  await f.runtime.set('waivers', athlete.participantKey, { status: 'signed' });
+  const ready = await person(f);
+  const before = f.metadataReads;
+  const result = await mutateAdminCheckIn({ ...f.options, input: input(ready) });
+  assert.equal(f.metadataReads - before, 2, 'fresh precondition and authoritative post-write verification, no redundant third read');
+  assert.equal(result.participant.checkedIn, true);
+  assert.equal(result.participant.source, 'shared admin');
+  assert.ok(result.participant.checkedInAt);
+  assert.equal(result.participant.pendingMutation, null);
+  assert.doesNotMatch(result.participant.issues.join(' '), /unresolved outcome/);
+  assert.notEqual(result.participant.version, ready.version);
 });
