@@ -7,7 +7,7 @@ const ATTEMPTS = 'email-attempts';
 const OPS = 'email-operations';
 const hash = (value) => createHash('sha256').update(String(value)).digest('hex');
 const fail = (message, status = 409) => { throw Object.assign(new Error(message), { status }); };
-export const EMAIL_BATCH_LIMIT = 10;
+export const EMAIL_BATCH_LIMIT = 5;
 export const EMAIL_JOB_BUDGET_MS = 45_000;
 // Event-level branding belongs to server configuration, not the presentation renderer.
 const EMAIL_RACE_DEFAULTS = Object.freeze({ 'miami-2026-12-20': { checkInSponsor: 'Create', checkInArrivalInstructions: 'Plan to arrive at Legacy Little River 25 minutes before your heat start time' } });

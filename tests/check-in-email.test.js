@@ -131,12 +131,12 @@ test('Send now uses the scheduled identity and later cron cannot duplicate recip
   assert.equal(f.sent.filter((entry) => !entry.message.subject.startsWith('[TEST]')).length, 1);
   assert.equal((await f.service.dashboard(race.id)).campaigns[0].state, 'Completed');
 });
-test('each invocation sends at most ten current recipients and resumes remaining work durably', async () => {
-  const f = fixture({ participants: [athlete(), ...Array.from({ length: 10 }, (_, i) => athlete(`person${i}`))] }); await f.arm();
+test('each invocation sends at most five current recipients and resumes remaining work durably', async () => {
+  const f = fixture({ participants: [athlete(), ...Array.from({ length: EMAIL_BATCH_LIMIT }, (_, i) => athlete(`person${i}`))] }); await f.arm();
   assert.equal((await f.service.processCampaign(race.id, 'saturday-check-in', { limit: 100 })).processed, EMAIL_BATCH_LIMIT);
   assert.equal((await f.service.dashboard(race.id)).campaigns[0].state, 'Sending');
   assert.equal((await f.service.processCampaign(race.id, 'saturday-check-in')).processed, 1);
-  assert.equal(f.sent.length, 12);
+  assert.equal(f.sent.length, EMAIL_BATCH_LIMIT + 2);
 });
 test('confirmed failure retries have distinct durable intent keys and accepted retry cannot be retried again', async () => {
   let attempt = 0;
@@ -205,13 +205,13 @@ test('already exhausted job budget performs no source or provider work', async (
   const service = createEmailService({ withLock: () => assert.fail('Must not acquire lock after deadline'), loadRace: () => assert.fail('Must not read after deadline'), loadSnapshot: () => {}, env, clock: () => 100 });
   assert.deepEqual(await service.processCampaign(race.id, 'saturday-check-in', { deadlineMs: 100 }), { processed: 0, budgetExhausted: true });
 });
-test('scheduler shares the ten-recipient and clock budget across campaigns', async () => {
+test('scheduler shares the five-recipient and clock budget across campaigns', async () => {
   const { runEmailJob } = await import('../api/check-in-email-job.js');
   const received = [];
-  const result = await runEmailJob({ races: [race], env: {}, clock: () => 0, service: { processCampaign: async (raceId, campaignId, options) => { received.push(options); return { processed: Math.min(options.limit, 6) }; } } });
-  assert.deepEqual(received.map((item) => item.limit), [10, 4]);
+  const result = await runEmailJob({ races: [race], env: {}, clock: () => 0, service: { processCampaign: async (raceId, campaignId, options) => { received.push(options); return { processed: Math.min(options.limit, 3) }; } } });
+  assert.deepEqual(received.map((item) => item.limit), [5, 2]);
   assert.deepEqual(received.map((item) => item.deadlineMs), [45_000, 45_000]);
-  assert.equal(result.results.reduce((sum, item) => sum + item.processed, 0), 10);
+  assert.equal(result.results.reduce((sum, item) => sum + item.processed, 0), 5);
   let elapsed = 0; let invoked = 0;
   const budget = await runEmailJob({ races: [race], env: {}, clock: () => elapsed, service: { processCampaign: async () => { invoked += 1; elapsed += 50_000; return { processed: 1 }; } } });
   assert.equal(invoked, 1); assert.equal(budget.budgetExhausted, true);
