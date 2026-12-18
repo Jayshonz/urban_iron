@@ -62,3 +62,16 @@
 **Pattern:** Internal sequencing language can sound indefinite in customer-facing UI.
 **Rule:** Use concise launch-oriented language such as “Coming soon” for visible future features unless the user specifies otherwise.
 **Date:** 2026-10-29
+
+## Lesson: Sender identity and delivery infrastructure are separate
+
+**Trigger:** The user wants to change a personal From address or transactional delivery provider without rebuilding race communications.
+**Pattern:** A single transport implementation can make sender/provider choices appear coupled even when the From address is configurable.
+**Rule:** Keep a small explicit provider adapter contract, independent verified From/Reply-To settings, and provider-independent durable send claims. Require a fresh test and approval when sender/provider changes; never fail over an ambiguous send automatically.
+**Date:** 2026-12-16
+
+## Lesson: Validate the hosted mount and release the core workflow independently
+
+**Trigger:** The real preview returned 404 for the new check-in assets and standalone login, despite successful local fixture checks. The user also clarified staff check-in must launch before email.
+**Rule:** Verify mounted asset URLs and authentication on a real preview before claiming a workflow is usable. Keep optional mail/provider/scheduler acceptance separate from the staff check-in release gates.
+**Date:** 2026-12-17

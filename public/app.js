@@ -240,9 +240,7 @@ function renderParticipant(person) {
   currentPerson = person;
   const heatLabel = person.heatName || 'TBD';
   const heatNumber = heatDisplayNumber(heatLabel);
-  const checkInButton = checkInEnabled
-    ? `<button class="checkin-entry ${person.checkedIn ? 'checked' : ''}" id="openCheckIn">${person.checkedIn ? '✓ CHECKED IN' : 'CHECK IN'}</button>`
-    : '';
+  const checkInButton = `<button class="checkin-entry ${person.checkedIn ? 'checked' : ''}" id="openCheckIn">${person.checkedIn ? '✓ CHECKED IN · VIEW PASS' : 'VIEW CHECK-IN PASS'}</button>`;
 
   $('result').innerHTML = `
     <button class="selected-person" id="selectedPerson">${esc(fullName(person))}</button>
@@ -267,7 +265,7 @@ function renderParticipant(person) {
 
   $('selectedPerson').onclick = () => showHeat(person);
   $('viewHeat').onclick = () => showHeat(person);
-  if ($('openCheckIn')) $('openCheckIn').onclick = () => renderCheckIn(person);
+  if ($('openCheckIn')) $('openCheckIn').onclick = () => { track('athlete_check_in_pass_opened', raceAnalytics()); renderCheckIn(person); };
 }
 
 function renderCheckIn(person) {
@@ -301,10 +299,7 @@ function renderCheckIn(person) {
           </svg>
         </div>
         <div class="checkin-instruction">Present this screen to the check-in team.</div>
-        <button class="confirm-checkin" id="confirmCheckIn">
-          <span class="team-only">*TEAM MEMBER USE ONLY*</span>
-          <span>CONFIRM CHECK-IN</span>
-        </button>
+        <p class="checkin-instruction">Our team will confirm your check-in. This pass is read-only.</p>
         <div class="checkin-presented">
           <span>Presented by</span>
           <img src="/create-logo-orange.png" alt="Create">
@@ -315,30 +310,6 @@ function renderCheckIn(person) {
 
   $('checkInBack').onclick = () => renderParticipant(person);
   if ($('checkInReturn')) $('checkInReturn').onclick = () => renderParticipant(person);
-  if ($('confirmCheckIn')) $('confirmCheckIn').onclick = confirmCheckIn;
-}
-
-async function confirmCheckIn() {
-  const button = $('confirmCheckIn');
-  const message = $('checkInMessage');
-  button.disabled = true;
-  button.textContent = 'CONFIRMING…';
-  try {
-    await api('/api/check-in', {
-      raceId: selected.id,
-      accessToken,
-      first: currentPerson.first,
-      last: currentPerson.last,
-      bib: currentPerson.bib,
-    });
-    currentPerson = { ...currentPerson, checkedIn: true };
-    track('athlete_check_in_completed', raceAnalytics());
-    renderCheckIn(currentPerson);
-  } catch (error) {
-    button.disabled = false;
-    button.innerHTML = '<span class="team-only">*TEAM MEMBER USE ONLY*</span><span>CONFIRM CHECK-IN</span>';
-    message.innerHTML = `<div class="error">${esc(error.message)}</div>`;
-  }
 }
 
 function heatDisplayNumber(heatName) {

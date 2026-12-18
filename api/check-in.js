@@ -8,6 +8,7 @@ import {
 } from './check-in-data.js';
 import { getContext, getLookupRows, mapParticipant, norm } from './data.js';
 import { verifyRaceSession } from './session.js';
+import { staffCheckInRace } from './check-in-config.js';
 
 function sameParticipant(person, input) {
   return norm(person.bib) === norm(input.bib)
@@ -22,6 +23,9 @@ export default async function handler(req, res) {
     const { raceId, accessToken, first, last, bib } = req.body || {};
     if (!raceId || !accessToken || !first || !bib) {
       return res.status(400).json({ error: 'Missing athlete information' });
+    }
+    if (staffCheckInRace(raceId)) {
+      return res.status(403).json({ error: 'Show your pass to the Urban Iron check-in team. Staff complete check-in for this race.' });
     }
     const context = await getContext(raceId);
     if (context.error) return res.status(context.error.status).json({ error: context.error.message });

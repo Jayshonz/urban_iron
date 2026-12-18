@@ -1,3 +1,36 @@
+# Current task: Admin-first Miami check-in rollout
+
+- [x] Create private staging workbook/registry copies and restrict service account access.
+- [x] Provision free staging database, apply scoped schema and restricted runtime role.
+- [x] Prove session contention, RLS isolation and disconnected-session recovery against real PostgreSQL.
+- [x] Configure the exact preview branch; keep email and scheduler disabled.
+- [ ] Deploy hosted asset/sign-in/setup fixes and verify fresh staging roster migration.
+- [ ] Validate waiver blocking, check-in, undo, source locks and concurrent staff views.
+- [ ] Prepare production admin-only release after staging verification; email follows separately.
+
+# Current task: Swappable check-in email delivery
+
+- [x] Inspect sender/provider coupling and provider documentation.
+- [x] Add Resend/SendGrid adapters behind one server contract; keep From/Reply-To independent.
+- [x] Bind sender/provider changes to a fresh test and campaign approval without resetting deduplication.
+- [x] Verify provider payloads, switch safety and readiness; update draft PR #26 and operations notes.
+
+Results: 116 tests pass; 40 JavaScript modules pass syntax checks. Synthetic admin configuration display reviewed; no live sends or settings changed.
+
+---
+
+# Current task: Miami staff check-in pilot
+
+- [x] Inspect current main, configuration metadata and live workbook read-only.
+- [x] Implement check-in, waiver, email and scoped admin UI.
+- [x] Add durable coordination, reviewed migration and disabled launch gates.
+- [x] Complete final regression/browser verification and reviewable draft PR #26.
+- [ ] Production configuration, migration, test delivery and live launch remain a separate reviewed gate.
+
+See `docs/plans/2026-12-16-miami-check-in.md` and `docs/operations/miami-check-in.md`.
+
+---
+
 # Current task: Make Urban Iron analytics race-readable
 
 ## Plan

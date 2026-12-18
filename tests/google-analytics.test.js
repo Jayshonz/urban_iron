@@ -30,7 +30,7 @@ test('tracks privacy-safe athlete and race-admin outcomes', async () => {
   for (const event of [
     'athlete_race_selected', 'athlete_portal_sign_in_completed', 'athlete_portal_tab_viewed',
     'athlete_heat_lookup_completed', 'athlete_race_guide_clicked', 'athlete_offer_clicked',
-    'athlete_check_in_completed',
+    'athlete_check_in_pass_opened',
   ]) assert.match(app, new RegExp(`track\\('${event}'`));
 
   for (const event of ['admin_race_session_started', 'admin_race_controls_saved', 'admin_race_content_saved']) {

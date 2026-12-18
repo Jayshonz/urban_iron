@@ -47,3 +47,12 @@ test('portal content admin uses structured race guides and offers only', async (
   assert.doesNotMatch(html, /id="(?:routeDescription|routeUrl|workoutDescription|workoutUrl|raceDayNotes)"/);
   assert.match(script, /prepGuides: readRaceGuides\(\), offers: readOffers\(\)/);
 });
+
+
+test('check-in assets resolve from the flattened public output directory', async () => {
+  const config = JSON.parse(await readFile(new URL('../vercel.json', import.meta.url), 'utf8'));
+  for (const name of ['check-in-admin.js', 'check-in-admin.css']) {
+    assert.equal(config.rewrites.find((rule) => rule.source === `/races/${name}`)?.destination, `/${name}`);
+    await readFile(publicFile(name), 'utf8');
+  }
+});

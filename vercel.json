@@ -1,10 +1,13 @@
 {
   "redirects": [
-    { "source": "/admin", "destination": "https://admin.urbaniron.co/races", "permanent": false }
+    { "source": "/admin", "destination": "https://admin.urbaniron.co/races", "permanent": false}
   ],
   "rewrites": [
+    { "source": "/login", "destination": "/api/preview-admin-login" },
     { "source": "/", "destination": "/public/index.html" },
     { "source": "/races", "destination": "/admin.html" },
+    { "source": "/races/check-in-admin.js", "destination": "/check-in-admin.js" },
+    { "source": "/races/check-in-admin.css", "destination": "/check-in-admin.css" },
     { "source": "/races/admin.js", "destination": "/public/admin.js" },
     { "source": "/races/styles.css", "destination": "/public/styles.css" },
     { "source": "/races/admin.css", "destination": "/public/admin.css" },
@@ -16,5 +19,11 @@
     { "source": "/checkin.css", "destination": "/public/checkin.css" },
     { "source": "/urban-iron-checkin-logo.png", "destination": "/public/urban-iron-checkin-logo.png" },
     { "source": "/create-logo-orange.png", "destination": "/public/create-logo-orange.png" }
-  ]
+  ],
+  "functions": {
+    "api/check-in-email-job.js": { "maxDuration": 120 },
+    "api/admin-check-in-email.js": { "maxDuration": 120 },
+    "api/admin-check-in.js": { "maxDuration": 120 },
+    "api/admin-check-in-waiver.js": { "maxDuration": 120 }
+  }
 }

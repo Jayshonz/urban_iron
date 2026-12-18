@@ -9,6 +9,7 @@
   <meta name="theme-color" content="#f6f6f3">
   <link rel="stylesheet" href="/races/styles.css">
   <link rel="stylesheet" href="/races/admin.css">
+  <link rel="stylesheet" href="/races/check-in-admin.css">
 </head>
 <body class="admin-body">
   <header class="admin-header">
@@ -49,6 +50,7 @@
         <nav class="admin-tabs" role="tablist" aria-label="Race admin sections">
           <button class="admin-tab active" type="button" role="tab" aria-selected="true" aria-controls="overviewPanel" data-admin-tab="overview">Overview</button>
           <button class="admin-tab" type="button" role="tab" aria-selected="false" aria-controls="heatsPanel" data-admin-tab="heats" tabindex="-1">Athletes &amp; heats</button>
+          <button id="checkInMainTab" class="admin-tab" type="button" role="tab" aria-selected="false" aria-controls="checkInPanel" data-admin-tab="checkin" tabindex="-1">Check-in</button>
           <button class="admin-tab" type="button" role="tab" aria-selected="false" aria-controls="contentPanel" data-admin-tab="content" tabindex="-1">Guides &amp; offers</button>
           <button class="admin-tab" type="button" role="tab" aria-selected="false" aria-controls="photosPanel" data-admin-tab="photos" tabindex="-1">Photos</button>
         </nav>
@@ -84,6 +86,42 @@
           </div>
         </section>
 
+        <section id="checkInPanel" class="admin-tab-panel" role="tabpanel" aria-labelledby="checkInMainTab" data-admin-panel="checkin" hidden>
+          <div class="ci-card">
+            <div class="ci-brand">URBAN IRON / ADMIN <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M12 2 20 6v6c0 5-3.5 8-8 10-4.5-2-8-5-8-10V6z"/><path d="m9 12 2 2 4-4"/></svg></div>
+            <div class="ci-event"><div><h3 id="ciRaceName"></h3><p id="ciRaceDates" class="ci-muted"></p></div><span id="ciOpenStatus" class="ci-pill">Checking status…</span></div>
+            <div class="ci-subtabs" role="tablist" aria-label="Check-in views"><button id="ciAthleteTab" class="selected" type="button" role="tab" aria-selected="true" aria-controls="ciAthletePanel">Athlete check-in</button><button id="ciEmailTab" type="button" role="tab" aria-selected="false" aria-controls="ciEmailPanel" tabindex="-1">Check-in emails</button></div>
+            <div id="ciSync" class="ci-sync" role="status"></div>
+            <details id="ciReadiness" class="ci-readiness">
+              <summary>Advanced check-in setup and reconciliation</summary>
+              <p class="ci-muted">Review the selected race before applying setup. These actions initialize keyed sheet rows or approve the waiver baseline; they do not send emails.</p>
+              <label for="ciIdentityMappings">Optional reviewed identity mappings (JSON array)</label>
+              <textarea id="ciIdentityMappings" rows="4" spellcheck="false" autocomplete="off" placeholder="[]" aria-describedby="ciMappingsHelp"></textarea>
+              <p id="ciMappingsHelp" class="ci-muted">Leave blank unless operations has supplied reviewed identity mappings. Never guess athlete identities.</p>
+              <div class="ci-actions"><button id="ciReviewRows" class="ci-button ci-ghost" type="button">Review row readiness</button><button id="ciReviewWaivers" class="ci-button ci-ghost" type="button">Review waiver baseline</button></div>
+              <details id="ciSourceWarnings" hidden><summary id="ciSourceWarningsTitle">Source checks</summary><div id="ciSourceWarningsList"></div></details>
+              <div id="ciReadinessResult" role="status" aria-live="polite"></div>
+              <div id="ciSetupApproval" class="ci-confirm" hidden>
+                <p id="ciSetupApprovalText"></p>
+                <label class="ci-override"><input id="ciSetupConfirm" type="checkbox">I reviewed this race’s current setup plan and approve applying these changes.</label>
+                <div class="ci-actions"><button id="ciApplySetup" class="ci-button" type="button" disabled>Apply reviewed setup</button><button id="ciCancelSetup" class="ci-button ci-ghost" type="button">Discard review</button></div>
+              </div>
+            </details>
+            <div id="ciMessage" class="admin-message" role="status" aria-live="polite"></div><button id="ciRetry" class="ci-button ci-ghost" type="button" hidden>Retry</button>
+            <section id="ciAthletePanel" role="tabpanel" aria-labelledby="ciAthleteTab">
+              <div id="ciMetrics" class="ci-metrics"></div><div id="ciProgress" class="ci-track" role="progressbar" aria-label="Athletes checked in" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div id="ciProgressFill"></div></div><p id="ciProgressCaption" class="ci-progress-caption"></p>
+              <label class="sr-only" for="ciSearch">Search by first name, last name or bib</label><input id="ciSearch" type="search" placeholder="Search by first name, last name or bib…" autocomplete="off">
+              <div class="ci-filters"><label><span class="sr-only">Filter athletes</span><select id="ciFilter"><option value="all">All athletes</option><option value="pending">Not checked in</option><option value="done">Checked in</option><option value="waiver">Missing waivers</option></select></label><label><span class="sr-only">Sort athletes</span><select id="ciSort"><option value="bib">Sort by bib</option><option value="name">Sort by name</option><option value="heat">Sort by heat</option></select></label></div>
+              <div class="ci-table-wrap"><table class="ci-table"><thead><tr><th scope="col">Athlete</th><th scope="col">Bib</th><th scope="col">Heat / start</th><th scope="col">Shirt</th><th scope="col">Waiver</th><th scope="col">Action</th></tr></thead><tbody id="ciRows"></tbody></table></div><div id="ciMobileCards" class="ci-mobile-cards"></div><p id="ciFoot" class="ci-foot"></p>
+            </section>
+            <section id="ciEmailPanel" role="tabpanel" aria-labelledby="ciEmailTab" hidden>
+              <div id="ciEmailConfig" class="ci-notice"></div><h4 class="ci-section-title">Scheduled check-in emails</h4><div id="ciCampaigns" class="ci-schedule"></div>
+              <div class="ci-email-grid"><div class="ci-email-controls"><h4 class="ci-section-title">Preview athlete email</h4><label for="ciEmailSearch">Find athlete by name or bib</label><input id="ciEmailSearch" type="search" placeholder="Search athletes…"><label class="sr-only" for="ciEmailAthlete">Select athlete</label><select id="ciEmailAthlete"></select><button id="ciPreview" class="ci-button ci-ghost" type="button">Preview selected athlete</button><h4 class="ci-section-title">Send a test</h4><label for="ciTestTo">Test recipient</label><input id="ciTestTo" type="email" required value="jake@urbaniron.co" autocomplete="email"><div class="ci-actions"><button id="ciTest" class="ci-button" type="button">Send test</button><button id="ciResend" class="ci-button ci-ghost" type="button">Resend selected athlete</button></div><p class="ci-notice">Test sends go only to the test address and do not mark an athlete as emailed. Resends use current race information.</p></div><div><p id="ciPreviewSubject" class="ci-muted"></p><iframe id="ciPreviewFrame" title="Exact check-in email preview" sandbox="" referrerpolicy="no-referrer" hidden></iframe><p id="ciPreviewEmpty" class="ci-muted">Select an athlete to preview their email.</p></div></div>
+              <div id="ciEmailConfirmation" class="ci-confirm" hidden></div><h4 class="ci-section-title">Delivery log</h4><div id="ciEmailLog" class="ci-log"></div>
+            </section>
+          </div>
+        </section>
+
         <section id="contentPanel" class="admin-tab-panel" role="tabpanel" data-admin-panel="content" hidden>
           <form id="contentForm">
             <fieldset id="contentFields" disabled>
@@ -115,6 +153,7 @@
       </section>
     </section>
   </main>
+  <script src="/races/check-in-admin.js"></script>
   <script src="/races/admin.js"></script>
 </body>
 </html>
