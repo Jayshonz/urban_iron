@@ -6,7 +6,7 @@ import { sendCheckInEmail } from '../api/check-in-email-transport.js';
 
 const race = { id: 'miami-2026-12-20', name: 'Urban Iron Miami', date: '2026-12-20' };
 const athlete = (key = 'a') => ({ participantKey: key, first: 'Alex', last: `Athlete ${key}`, email: `${key}@example.test`, bib: '001', heatNumber: '2', heatName: 'Open', start: '7:15 AM', division: 'Open', shirtSize: 'M', checkedIn: false, waiverStatus: 'required', issues: [] });
-const env = { CHECK_IN_EMAIL_ENABLED: 'true', CHECK_IN_EMAIL_FROM_VERIFIED: 'true', CHECK_IN_EMAIL_SCHEDULER_ENABLED: 'true', CHECK_IN_EMAIL_SCHEDULER_VERIFIED: 'true', CRON_SECRET: 'synthetic-cron-secret', CHECK_IN_RESEND_API_KEY: 'synthetic-key', CHECK_IN_EMAIL_FROM: 'Urban Iron <passes@example.test>', CHECK_IN_EMAIL_REPLY_TO: 'staff@example.test' };
+const env = { CHECK_IN_EMAIL_PORTAL_PASSWORDS_JSON: JSON.stringify({[race.id]:'fixture-access'}), CHECK_IN_EMAIL_ENABLED: 'true', CHECK_IN_EMAIL_FROM_VERIFIED: 'true', CHECK_IN_EMAIL_SCHEDULER_ENABLED: 'true', CHECK_IN_EMAIL_SCHEDULER_VERIFIED: 'true', CRON_SECRET: 'synthetic-cron-secret', CHECK_IN_RESEND_API_KEY: 'synthetic-key', CHECK_IN_EMAIL_FROM: 'Urban Iron <passes@example.test>', CHECK_IN_EMAIL_REPLY_TO: 'staff@example.test' };
 function fixture({ participants = [athlete()], transport, ready = true, released = true, date = '2026-12-19T12:00:00Z', clock, envOverrides = {} } = {}) {
   const activeEnv = { ...env, ...envOverrides };
   const storage = new Map();
@@ -167,7 +167,7 @@ test('individual resend uses current pass, explicit checked-in override and oper
   f.participants[0].bib = '009';
   const body = { action: 'resend', participantKey: 'a', overrideCheckedIn: true, operationId: 'resend_operation' };
   await f.action(body); await f.action(body);
-  assert.equal(f.sent.length, 2); assert.match(f.sent[1].message.subject, /Bib 009/);
+  assert.equal(f.sent.length, 2); assert.match(f.sent[1].message.text, /BIB NUMBER: 009/);
 });
 test('scheduler auth compares byte lengths safely with malformed Unicode and empty secrets', async () => {
   const { authorizedEmailJob } = await import('../api/check-in-email-job.js');
@@ -284,7 +284,7 @@ test('shared pass places wordmark and check-in instruction inside dark card whil
   assert.ok(greeting < cardStart && cardStart < wordmark && wordmark < instruction && instruction < sponsor);
   assert.match(message.text, /URBAN IRON\nUrban Iron Miami — CHECK-IN PASS/);
   assert.match(message.text, /Show this email to the Urban Iron team at check-in\. No login required\./);
-  assert.match(message.text, /pick up your race materials/);
+  assert.match(message.text, /receive your bib/);
 });
 
 test('test readiness requires verified sender and durable coordinator but not launch-only source/scheduler gates', async () => {
@@ -367,4 +367,36 @@ test('a new provider deployment resumes an already-started campaign without trea
   assert.equal((await next.processCampaign(race.id, 'saturday-check-in')).processed, 1);
   assert.deepEqual(f.sent.filter((entry) => !entry.message.subject.startsWith('[TEST]')).map((entry) => entry.message.to), ['a@example.test', 'b@example.test']);
   assert.equal((await next.dashboard(race.id)).campaigns[0].state, 'Completed');
+});
+
+
+test('Miami pass uses the requested subject, greeting, portal link and arrival copy in HTML and text', () => {
+ const configured = emailRaceConfiguration({...race,name:'Urban Iron Miami 12.20.26'},env);
+ const message = renderCheckInEmail({race:configured,participant:athlete()});
+ assert.equal(message.subject,'Urban Iron Miami 12.20.26 check-in pass');
+ for (const content of [message.html,message.text]) {
+   assert.match(content,/Hey Alex!/);
+   assert.match(content,/Show this email to the check-in team to receive your bib\. For all race information, go to/);
+   assert.match(content,/athletes\.urbaniron\.co/); assert.match(content,/pw: fixture-access/);
+   assert.match(content,/Plan to arrive at Legacy Little River 25 minutes before your heat start time/);
+   assert.doesNotMatch(content,/Can't find your email|See you on the concrete|Here's your/);
+ }
+ assert.match(message.html,/href="https:\/\/athletes\.urbaniron\.co"/);
+ assert.equal(emailRaceConfiguration({...race,id:'other-race'},env).checkInPortalPassword,undefined);
+ assert.doesNotMatch(JSON.stringify(configuredEmailCampaigns(race.id,env)),/fixture-access/);
+});
+
+test('missing private portal configuration blocks a Miami send and never reaches the provider', async () => {
+ const f=fixture({envOverrides:{CHECK_IN_EMAIL_PORTAL_PASSWORDS_JSON:''}});
+ await assert.rejects(f.action({action:'test',participantKey:'a',testTo:'jake@urbaniron.co'}),/portal email access details/);
+ assert.equal(f.sent.length,0);
+});
+
+test('changing portal access details invalidates prior test and launch approval', async () => {
+ const f=fixture(); await f.arm();
+ const changed=f.withEnv({...f.env,CHECK_IN_EMAIL_PORTAL_PASSWORDS_JSON:JSON.stringify({[race.id]:'fixture-updated'})});
+ const dashboard=await changed.dashboard(race.id);
+ assert.equal(dashboard.campaigns[0].needsReapproval,true); assert.equal(dashboard.campaigns[0].armed,false);
+ assert.doesNotMatch(JSON.stringify(dashboard),/fixture-access|fixture-updated/);
+ await assert.rejects(changed.action(race.id,{action:'arm',campaignId:'saturday-check-in',confirmation:true,operationId:'new_access_approval'}),/successful test/);
 });

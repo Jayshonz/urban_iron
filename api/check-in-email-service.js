@@ -10,9 +10,16 @@ const fail = (message, status = 409) => { throw Object.assign(new Error(message)
 export const EMAIL_BATCH_LIMIT = 10;
 export const EMAIL_JOB_BUDGET_MS = 45_000;
 // Event-level branding belongs to server configuration, not the presentation renderer.
-const EMAIL_RACE_DEFAULTS = Object.freeze({ 'miami-2026-12-20': { checkInSponsor: 'Create' } });
-export function emailRaceConfiguration(race) {
-  return { ...(EMAIL_RACE_DEFAULTS[race.id] || {}), ...race };
+const EMAIL_RACE_DEFAULTS = Object.freeze({ 'miami-2026-12-20': { checkInSponsor: 'Create', checkInArrivalInstructions: 'Plan to arrive at Legacy Little River 25 minutes before your heat start time' } });
+export function emailRaceConfiguration(race, env = process.env) {
+  let access = {};
+  if (env.CHECK_IN_EMAIL_PORTAL_PASSWORDS_JSON) {
+    try { access = JSON.parse(env.CHECK_IN_EMAIL_PORTAL_PASSWORDS_JSON); } catch { fail('Invalid private email portal access configuration', 503); }
+    if (!access || typeof access !== 'object' || Array.isArray(access)
+      || Object.values(access).some((value) => typeof value !== 'string' || !value.trim() || value.length > 128 || /[\u0000-\u001f\u007f]/.test(value))) fail('Invalid private email portal access configuration', 503);
+  }
+  return { ...(EMAIL_RACE_DEFAULTS[race.id] || {}), ...race,
+    ...(Object.hasOwn(access, race.id) ? { checkInPortalPassword: access[race.id] } : {}) };
 }
 
 export function configuredEmailCampaigns(raceId, env = process.env) {
@@ -30,11 +37,11 @@ export function configuredEmailCampaigns(raceId, env = process.env) {
 }
 function configFingerprint(config, env) {
   const mail = emailConfiguration(env);
-  return hash(JSON.stringify({ config, provider: mail.provider, from: mail.from, replyTo: mail.replyTo, template: CHECK_IN_EMAIL_TEMPLATE_VERSION }));
+  return hash(JSON.stringify({ config, provider: mail.provider, from: mail.from, replyTo: mail.replyTo, template: CHECK_IN_EMAIL_TEMPLATE_VERSION, portalAccessVersion: hash(String(env.CHECK_IN_EMAIL_PORTAL_PASSWORDS_JSON || '')) }));
 }
 function senderFingerprint(env) {
   const mail = emailConfiguration(env);
-  return hash(JSON.stringify([mail.provider, mail.from, mail.replyTo, CHECK_IN_EMAIL_TEMPLATE_VERSION]));
+  return hash(JSON.stringify([mail.provider, mail.from, mail.replyTo, CHECK_IN_EMAIL_TEMPLATE_VERSION, hash(String(env.CHECK_IN_EMAIL_PORTAL_PASSWORDS_JSON || ''))]));
 }
 function assertConfigured(env) {
   const reasons = emailConfiguration(env).blockingReasons;
@@ -117,7 +124,9 @@ export function createEmailService({ withLock, loadRace, loadSnapshot, transport
   async function context(raceId, runtime) {
     const race = await loadRace(raceId);
     if (!race || race.id !== raceId) fail('Race not found', 404);
-    return { race: emailRaceConfiguration(race), snapshot: await loadSnapshot(race, runtime) };
+    const emailRace = emailRaceConfiguration(race, env);
+    if (race.id === 'miami-2026-12-20' && !emailRace.checkInPortalPassword) fail('Race portal email access details are not configured', 503);
+    return { race: emailRace, snapshot: await loadSnapshot(race, runtime) };
   }
   async function dashboard(raceId) {
     return withLock(raceId, async (runtime) => {
