@@ -2,7 +2,7 @@
 
 ## Scope and accepted decisions
 
-Extend Jayshonz/urban_iron at ee6d9bcba72c850abac0b9a90b0368f26e980635. Preserve the dirty legacy local checkout. The photo application is not the feature target. All nonblank Miami Raw Data registrations are eligible; assignment/contact problems are visible exceptions, not eligibility exclusions. Staff manually open/close check-in (Sat Dec19 ~08:00-16:00 EST; Sun Dec20 ~06:00-10:00 EST). Pass emails scheduled Sat07:00 EST and Sun05:00 EST with fresh eligibility. Any authenticated admin may approve launch; test destination jake@urbaniron.co. A checked-in athlete's details are locked, undo unlocks. Eight approved waiver exceptions must be uniquely reconciled; The placeholder guest's identity remains unknown, never inferred from a purchaser. Actual waiver values remain in private operator configuration; the public repository contains no individual waiver exception names.
+Extend Jayshonz/urban_iron at ee6d9bcba72c850abac0b9a90b0368f26e980635. Preserve the dirty legacy local checkout. The photo application is not the feature target. All nonblank Miami Raw Data registrations are eligible; assignment/contact problems are visible exceptions, not eligibility exclusions. Staff manually open/close check-in (Sat Dec19 ~08:00-16:00 EST; Sun Dec20 ~06:00-10:00 EST). Pass emails scheduled Sat08:00 EST and Sun06:00 EST with fresh eligibility. Any authenticated admin may approve launch; test destination jake@urbaniron.co. A checked-in athlete's details are locked, undo unlocks. Eight approved waiver exceptions must be uniquely reconciled; The placeholder guest's identity remains unknown, never inferred from a purchaser. Actual waiver values remain in private operator configuration; the public repository contains no individual waiver exception names.
 
 ## Architecture decision
 
@@ -37,3 +37,12 @@ Draft PR #26: https://github.com/Jayshonz/urban_iron/pull/26. Implementation/loc
 ## Admin-first rollout update
 
 User prioritized the staff table, manual check-in and undo ahead of email. Mail/provider/DNS/scheduler readiness is not a prerequisite for the admin-only release. Private staging copies are isolated from production. A free Neon database has been provisioned; the reviewed private schema and restricted application role were applied. Two independent database clients proved race-lock contention, RLS isolation, durable writes and recovery after session disconnect; synthetic proof rows were removed. Real Sheets initialization and browser workflow verification remain required before production changes.
+
+
+## Scheduled pass versions
+
+The admin email-version selector previews and tests distinct Saturday and Sunday instructions. Each campaign requires an accepted test for its exact provider, sender, template, content and schedule fingerprint before launch. Portal access details come from a private, race-scoped deployment map and are never embedded in source.
+
+A protected Vercel scheduler invokes the existing durable processor once per minute. Each invocation processes at most five recipients across campaigns, with fresh check-in exclusion before each send and retained provider outcomes. Delivery starts at the scheduled time and continues in batches. Draft and not-yet-due campaigns avoid Sheets source reads. Keep the scheduler runtime flags off until the registered job's authorization is verified; then approve each tested campaign in admin.
+
+Background email status reads occur about every thirty seconds and do not also poll the separate roster endpoint. Returning to the athlete view refreshes its roster before check-in is enabled.

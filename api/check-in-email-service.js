@@ -7,18 +7,25 @@ const ATTEMPTS = 'email-attempts';
 const OPS = 'email-operations';
 const hash = (value) => createHash('sha256').update(String(value)).digest('hex');
 const fail = (message, status = 409) => { throw Object.assign(new Error(message), { status }); };
-export const EMAIL_BATCH_LIMIT = 10;
+export const EMAIL_BATCH_LIMIT = 5;
 export const EMAIL_JOB_BUDGET_MS = 45_000;
 // Event-level branding belongs to server configuration, not the presentation renderer.
-const EMAIL_RACE_DEFAULTS = Object.freeze({ 'miami-2026-12-20': { checkInSponsor: 'Create' } });
-export function emailRaceConfiguration(race) {
-  return { ...(EMAIL_RACE_DEFAULTS[race.id] || {}), ...race };
+const EMAIL_RACE_DEFAULTS = Object.freeze({ 'miami-2026-12-20': { checkInSponsor: 'Create', checkInArrivalInstructions: 'Plan to arrive at Legacy Little River 25 minutes before your heat start time' } });
+export function emailRaceConfiguration(race, env = process.env) {
+  let access = {};
+  if (env.CHECK_IN_EMAIL_PORTAL_PASSWORDS_JSON) {
+    try { access = JSON.parse(env.CHECK_IN_EMAIL_PORTAL_PASSWORDS_JSON); } catch { fail('Invalid private email portal access configuration', 503); }
+    if (!access || typeof access !== 'object' || Array.isArray(access)
+      || Object.values(access).some((value) => typeof value !== 'string' || !value.trim() || value.length > 128 || /[\u0000-\u001f\u007f]/.test(value))) fail('Invalid private email portal access configuration', 503);
+  }
+  return { ...(EMAIL_RACE_DEFAULTS[race.id] || {}), ...race,
+    ...(Object.hasOwn(access, race.id) ? { checkInPortalPassword: access[race.id] } : {}) };
 }
 
 export function configuredEmailCampaigns(raceId, env = process.env) {
   let entries = [
-    { raceId: 'miami-2026-12-20', campaignId: 'saturday-check-in', name: 'Saturday check-in reminder', scheduledAt: '2026-12-19T12:00:00.000Z', expiresAt: '2026-12-19T22:00:00.000Z' },
-    { raceId: 'miami-2026-12-20', campaignId: 'sunday-check-in', name: 'Sunday check-in reminder', scheduledAt: '2026-12-20T10:00:00.000Z', expiresAt: '2026-12-20T15:00:00.000Z' },
+    { raceId: 'miami-2026-12-20', campaignId: 'saturday-check-in', name: 'Saturday check-in reminder', scheduledAt: '2026-12-19T13:00:00.000Z', arrivalInstructions: 'Check in at Solei Beach Club.', expiresAt: '2026-12-19T22:00:00.000Z' },
+    { raceId: 'miami-2026-12-20', campaignId: 'sunday-check-in', name: 'Sunday check-in reminder', scheduledAt: '2026-12-20T11:00:00.000Z', arrivalInstructions: "If you didn't check in at Solei Beach Club, you can check in at Legacy Little River. Just please arrive at least 25 minutes before your heat.", expiresAt: '2026-12-20T15:00:00.000Z' },
   ];
   if (env.CHECK_IN_EMAIL_CAMPAIGNS) {
     try { entries = JSON.parse(env.CHECK_IN_EMAIL_CAMPAIGNS); } catch { fail('Invalid email campaign configuration', 503); }
@@ -28,13 +35,22 @@ export function configuredEmailCampaigns(raceId, env = process.env) {
   if (selected.some((entry) => !/^[a-zA-Z0-9_-]{1,80}$/.test(entry.campaignId || '') || !entry.name || !Number.isFinite(Date.parse(entry.scheduledAt)) || !Number.isFinite(Date.parse(entry.expiresAt)) || Date.parse(entry.expiresAt) <= Date.parse(entry.scheduledAt)) || new Set(selected.map((entry) => entry.campaignId)).size !== selected.length) fail('Invalid email campaign configuration', 503);
   return selected.map((entry) => ({ ...entry, timezone: CHECK_IN_TIMEZONE, scheduledLabel: new Intl.DateTimeFormat('en-US', { timeZone: CHECK_IN_TIMEZONE, weekday: 'long', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' }).format(new Date(entry.scheduledAt)) }));
 }
+function contentCampaign(raceId, campaignId, env) {
+  const campaigns = configuredEmailCampaigns(raceId, env);
+  const campaign = campaignId ? campaigns.find((entry) => entry.campaignId === campaignId) : campaigns[0];
+  if (!campaign) fail('Select an email version belonging to this race', 404);
+  return campaign;
+}
+function campaignEmailRace(race, campaign) {
+  return { ...race, ...(campaign.arrivalInstructions ? { checkInArrivalInstructions: campaign.arrivalInstructions } : {}) };
+}
 function configFingerprint(config, env) {
   const mail = emailConfiguration(env);
-  return hash(JSON.stringify({ config, provider: mail.provider, from: mail.from, replyTo: mail.replyTo, template: CHECK_IN_EMAIL_TEMPLATE_VERSION }));
+  return hash(JSON.stringify({ config, provider: mail.provider, from: mail.from, replyTo: mail.replyTo, template: CHECK_IN_EMAIL_TEMPLATE_VERSION, portalAccessVersion: hash(String(env.CHECK_IN_EMAIL_PORTAL_PASSWORDS_JSON || '')) }));
 }
 function senderFingerprint(env) {
   const mail = emailConfiguration(env);
-  return hash(JSON.stringify([mail.provider, mail.from, mail.replyTo, CHECK_IN_EMAIL_TEMPLATE_VERSION]));
+  return hash(JSON.stringify([mail.provider, mail.from, mail.replyTo, CHECK_IN_EMAIL_TEMPLATE_VERSION, hash(String(env.CHECK_IN_EMAIL_PORTAL_PASSWORDS_JSON || ''))]));
 }
 function assertConfigured(env) {
   const reasons = emailConfiguration(env).blockingReasons;
@@ -79,10 +95,11 @@ export async function emailDashboard({ race, runtime, snapshot, env = process.en
   const campaigns = [];
   for (const config of configuredEmailCampaigns(race.id, env)) {
     const saved = runtime ? await runtime.get(CAMPAIGNS, config.campaignId) : null;
+    const tested = runtime ? await runtime.get('email-readiness', `test:${config.campaignId}`) : null;
     const needsReapproval = Boolean(saved?.armed && saved.fingerprint !== configFingerprint(config, env) && !['Completed', 'Completed with errors', 'Cancelled'].includes(saved.state));
-    campaigns.push({ ...config, ...saved, needsReapproval, counts: countsFor(attempts.filter((entry) => entry.campaignId === config.campaignId)), state: needsReapproval ? 'Review required' : saved?.state || 'Draft', armed: Boolean(saved?.armed && !needsReapproval), candidateCount: participantsFor(snapshot).length, eligibleCount: participantsFor(snapshot).filter((p) => !p.checkedIn && !passValidation(p).length).length, invalidCount: participantsFor(snapshot).filter((p) => passValidation(p).length).length });
+    campaigns.push({ ...config, ...saved, testVerified: tested?.fingerprint === configFingerprint(config, env), needsReapproval, counts: countsFor(attempts.filter((entry) => entry.campaignId === config.campaignId)), state: needsReapproval ? 'Review required' : saved?.state || 'Draft', armed: Boolean(saved?.armed && !needsReapproval), candidateCount: participantsFor(snapshot).length, eligibleCount: participantsFor(snapshot).filter((p) => !p.checkedIn && !passValidation(p).length).length, invalidCount: participantsFor(snapshot).filter((p) => passValidation(p).length).length });
   }
-  return { raceId: race.id, campaigns, configuration: { ...mail, blockingReasons: [...new Set(blockers)], testReady: testBlockingReasons.length === 0, testBlockingReasons: [...new Set(testBlockingReasons)], testDefaultTo: DEFAULT_TEST_RECIPIENT, timezone: CHECK_IN_TIMEZONE }, participants: participantsFor(snapshot).map((p) => ({ participantKey: p.participantKey, name: nameFor(p), bib: p.bib })), log: attempts.map((entry) => ({ attemptKey: entry.attemptKey, canRetry: entry.status === 'failed' && !entry.test && entry.campaignId !== 'individual-resend' && (!latestAttempts.get(`${entry.campaignId}:${entry.participantKey}`) || latestAttempts.get(`${entry.campaignId}:${entry.participantKey}`).key === entry.attemptKey), campaignId: entry.campaignId, participantKey: entry.participantKey, name: entry.name, bib: entry.bib, status: entry.status === 'processing' ? 'unknown' : entry.status, reason: entry.status === 'processing' ? 'Interrupted send; provider reconciliation required' : entry.reason, at: entry.completedAt || entry.startedAt || entry.at, provider: entry.provider || null, from: entry.from || null, providerId: entry.providerId })) };
+  return { raceId: race.id, campaigns, configuration: { ...mail, blockingReasons: [...new Set(blockers)], testReady: testBlockingReasons.length === 0, testBlockingReasons: [...new Set(testBlockingReasons)], testDefaultTo: DEFAULT_TEST_RECIPIENT, timezone: CHECK_IN_TIMEZONE }, participants: participantsFor(snapshot).map((p) => ({ participantKey: p.participantKey, name: nameFor(p), bib: p.bib })), log: attempts.map((entry) => ({ attemptKey: entry.attemptKey, canRetry: entry.status === 'failed' && !entry.test && entry.campaignId !== 'individual-resend' && (!latestAttempts.get(`${entry.campaignId}:${entry.participantKey}`) || latestAttempts.get(`${entry.campaignId}:${entry.participantKey}`).key === entry.attemptKey), campaignId: entry.campaignId, contentCampaignName: entry.contentCampaignName || null, testRecipient: entry.testRecipient || null, participantKey: entry.participantKey, name: entry.name, bib: entry.bib, status: entry.status === 'processing' ? 'unknown' : entry.status, reason: entry.status === 'processing' ? 'Interrupted send; provider reconciliation required' : entry.reason, at: entry.completedAt || entry.startedAt || entry.at, provider: entry.provider || null, from: entry.from || null, providerId: entry.providerId })) };
 }
 function requireOperation(body) {
   if (!/^[a-zA-Z0-9_-]{8,120}$/.test(body.operationId || '')) fail('A unique operation ID is required', 400);
@@ -117,7 +134,9 @@ export function createEmailService({ withLock, loadRace, loadSnapshot, transport
   async function context(raceId, runtime) {
     const race = await loadRace(raceId);
     if (!race || race.id !== raceId) fail('Race not found', 404);
-    return { race: emailRaceConfiguration(race), snapshot: await loadSnapshot(race, runtime) };
+    const emailRace = emailRaceConfiguration(race, env);
+    if (race.id === 'miami-2026-12-20' && !emailRace.checkInPortalPassword) fail('Race portal email access details are not configured', 503);
+    return { race: emailRace, snapshot: await loadSnapshot(race, runtime) };
   }
   async function dashboard(raceId) {
     return withLock(raceId, async (runtime) => {
@@ -130,7 +149,8 @@ export function createEmailService({ withLock, loadRace, loadSnapshot, transport
     if (body.action === 'preview') {
       return withLock(raceId, async (runtime) => {
         const { race, snapshot } = await context(raceId, runtime);
-        return { preview: renderCheckInEmail({ race, participant: resolveParticipant(snapshot, body.participantKey) }) };
+        const campaign = contentCampaign(raceId, body.campaignId, env);
+        return { preview: renderCheckInEmail({ race: campaignEmailRace(race, campaign), participant: resolveParticipant(snapshot, body.participantKey) }), campaignId: campaign.campaignId };
       });
     }
     requireOperation(body);
@@ -147,10 +167,12 @@ export function createEmailService({ withLock, loadRace, loadSnapshot, transport
         assertConfigured(env);
         const participant = resolveParticipant(snapshot, body.participantKey);
         const test = body.action === 'test';
+        const version = contentCampaign(raceId, body.campaignId, env);
         if (!test) {
           assertReady(snapshot);
           const launch = await runtime.get('email-readiness', 'launch');
-          if (!launch || launch.fingerprint !== senderFingerprint(env)) fail('Approve launch by arming a reviewed campaign before individual resends');
+          const approved = await runtime.get(CAMPAIGNS, version.campaignId);
+          if (!launch || launch.fingerprint !== senderFingerprint(env) || !approved?.armed || approved.fingerprint !== configFingerprint(version, env)) fail('Approve launch by arming this reviewed email version before individual resends');
           if (body.confirmation !== true) fail('Confirm this individual resend', 400);
           if (participant.checkedIn && body.overrideCheckedIn !== true) fail('Athlete is checked in; explicit override is required');
           if (passValidation(participant).length) fail(passValidation(participant).join('. '), 400);
@@ -161,11 +183,11 @@ export function createEmailService({ withLock, loadRace, loadSnapshot, transport
         }
         const allowedTests = String(env.CHECK_IN_EMAIL_TEST_RECIPIENTS || DEFAULT_TEST_RECIPIENT).split(',').map((address) => address.trim().toLowerCase());
         if (test && (!validEmail(body.testTo) || !allowedTests.includes(body.testTo.trim().toLowerCase()))) fail('Enter an authorized test inbox (jake@urbaniron.co)', 400);
-        const message = renderCheckInEmail({ race, participant, test });
+        const message = renderCheckInEmail({ race: campaignEmailRace(race, version), participant, test });
         if (test) message.to = body.testTo.trim();
         const key = `${test ? 'test' : 'resend'}:${body.operationId}`;
-        const outcome = await saveAttempt({ runtime, key, record: { raceId, campaignId: test ? 'test' : 'individual-resend', participantKey: participant.participantKey, name: nameFor(participant), bib: participant.bib, operationId: body.operationId, test }, message, transport, env, now });
-        if (test && outcome.status === 'accepted') await runtime.set('email-readiness', 'test', { at: now().toISOString(), fingerprint: senderFingerprint(env), providerId: outcome.providerId });
+        const outcome = await saveAttempt({ runtime, key, record: { raceId, campaignId: test ? 'test' : 'individual-resend', participantKey: participant.participantKey, name: nameFor(participant), bib: participant.bib, operationId: body.operationId, test, contentCampaignName: version.name, contentCampaignId: version.campaignId, ...(test ? { testRecipient: message.to } : {}) }, message, transport, env, now });
+        if (test && outcome.status === 'accepted') await runtime.set('email-readiness', `test:${version.campaignId}`, { at: now().toISOString(), fingerprint: configFingerprint(version, env), providerId: outcome.providerId });
         result = { outcome: { status: outcome.status, reason: outcome.reason, providerId: outcome.providerId }, message: outcome.status === 'accepted' ? 'Accepted by provider; delivery not yet confirmed' : outcome.reason };
       } else {
         if (!['arm', 'send-now', 'pause', 'resume', 'cancel', 'retry'].includes(body.action)) fail('Invalid email action', 400);
@@ -179,8 +201,8 @@ export function createEmailService({ withLock, loadRace, loadSnapshot, transport
           assertConfigured(env); assertReady(snapshot);
           if (now().getTime() >= Date.parse(config.expiresAt)) fail('Campaign send window has expired');
           if (campaign.state === 'Cancelled') fail('Cancelled campaigns cannot be resumed');
-          const test = await runtime.get('email-readiness', 'test');
-          if (!test || test.fingerprint !== senderFingerprint(env)) fail('A successful test with this provider, sender and template is required before arming');
+          const test = await runtime.get('email-readiness', `test:${config.campaignId}`);
+          if (!test || test.fingerprint !== configFingerprint(config, env)) fail('A successful test with this provider, sender and template is required before arming');
           if (body.action === 'arm') {
             assertSchedulerReady(env);
             if (['Completed', 'Completed with errors'].includes(campaign.state) || campaign.state === 'Sending' && campaign.fingerprint === configFingerprint(config, env)) fail('An active or completed campaign cannot be re-armed');
@@ -222,7 +244,6 @@ export function createEmailService({ withLock, loadRace, loadSnapshot, transport
     assertConfigured(env);
     if (!manual) assertSchedulerReady(env);
     const run = await withLock(raceId, async (runtime) => {
-      const { snapshot } = await context(raceId, runtime); assertReady(snapshot);
       const config = configuredEmailCampaigns(raceId, env).find((item) => item.campaignId === campaignId);
       const campaign = config && await runtime.get(CAMPAIGNS, campaignId);
       if (!config || !campaign?.armed || !['Scheduled', 'Sending'].includes(campaign.state) || campaign.fingerprint !== configFingerprint(config, env)) return null;
@@ -234,6 +255,7 @@ export function createEmailService({ withLock, loadRace, loadSnapshot, transport
       if (!manual && campaign.state === 'Scheduled' && time - Date.parse(config.scheduledAt) > 2 * 60 * 60 * 1000) {
         await runtime.set(CAMPAIGNS, campaignId, { ...campaign, state: 'Paused', reason: 'Scheduled start was missed; review and Send now required' }); return null;
       }
+      const { snapshot } = await context(raceId, runtime); assertReady(snapshot);
       const next = { ...campaign, state: 'Sending', startedAt: campaign.startedAt || now().toISOString(), runId: campaign.runId || randomUUID() };
       await runtime.set(CAMPAIGNS, campaignId, next);
       const attempts = new Map((await runtime.list(ATTEMPTS)).map((entry) => [entry.key, entry.value]));
@@ -266,7 +288,7 @@ export function createEmailService({ withLock, loadRace, loadSnapshot, transport
         const record = { raceId, campaignId, participantKey: key, name: nameFor(participant), bib: participant.bib, at: now().toISOString() };
         const issues = passValidation(participant);
         if (participant.checkedIn || issues.length) await runtime.set(ATTEMPTS, attemptKey, { ...record, status: participant.checkedIn ? 'skipped' : 'invalid', reason: participant.checkedIn ? 'Already checked in' : issues.join('. ') });
-        else await saveAttempt({ runtime, key: attemptKey, record, message: renderCheckInEmail({ race, participant }), transport, env, now });
+        else await saveAttempt({ runtime, key: attemptKey, record, message: renderCheckInEmail({ race: campaignEmailRace(race, run.config), participant }), transport, env, now });
         if (retry) await runtime.set(CAMPAIGNS, campaignId, { ...campaign, retryKeys: campaign.retryKeys.filter((item) => item !== key) });
         processed += 1;
       });

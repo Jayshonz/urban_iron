@@ -6,8 +6,8 @@ import { sendCheckInEmail } from '../api/check-in-email-transport.js';
 
 const race = { id: 'miami-2026-12-20', name: 'Urban Iron Miami', date: '2026-12-20' };
 const athlete = (key = 'a') => ({ participantKey: key, first: 'Alex', last: `Athlete ${key}`, email: `${key}@example.test`, bib: '001', heatNumber: '2', heatName: 'Open', start: '7:15 AM', division: 'Open', shirtSize: 'M', checkedIn: false, waiverStatus: 'required', issues: [] });
-const env = { CHECK_IN_EMAIL_ENABLED: 'true', CHECK_IN_EMAIL_FROM_VERIFIED: 'true', CHECK_IN_EMAIL_SCHEDULER_ENABLED: 'true', CHECK_IN_EMAIL_SCHEDULER_VERIFIED: 'true', CRON_SECRET: 'synthetic-cron-secret', CHECK_IN_RESEND_API_KEY: 'synthetic-key', CHECK_IN_EMAIL_FROM: 'Urban Iron <passes@example.test>', CHECK_IN_EMAIL_REPLY_TO: 'staff@example.test' };
-function fixture({ participants = [athlete()], transport, ready = true, released = true, date = '2026-12-19T12:00:00Z', clock, envOverrides = {} } = {}) {
+const env = { CHECK_IN_EMAIL_PORTAL_PASSWORDS_JSON: JSON.stringify({[race.id]:'fixture-access'}), CHECK_IN_EMAIL_ENABLED: 'true', CHECK_IN_EMAIL_FROM_VERIFIED: 'true', CHECK_IN_EMAIL_SCHEDULER_ENABLED: 'true', CHECK_IN_EMAIL_SCHEDULER_VERIFIED: 'true', CRON_SECRET: 'synthetic-cron-secret', CHECK_IN_RESEND_API_KEY: 'synthetic-key', CHECK_IN_EMAIL_FROM: 'Urban Iron <passes@example.test>', CHECK_IN_EMAIL_REPLY_TO: 'staff@example.test' };
+function fixture({ participants = [athlete()], transport, ready = true, released = true, date = '2026-12-19T13:00:00Z', clock, envOverrides = {} } = {}) {
   const activeEnv = { ...env, ...envOverrides };
   const storage = new Map();
   const sent = [];
@@ -23,7 +23,7 @@ function fixture({ participants = [athlete()], transport, ready = true, released
   let op = 0;
   const action = (body) => service.action(race.id, { confirmation: true, operationId: `operation_${++op}`, ...body });
   const arm = async () => { await action({ action: 'test', participantKey: 'a', testTo: 'jake@urbaniron.co' }); return action({ action: 'arm', campaignId: 'saturday-check-in' }); };
-  return { service, runtime, storage, sent, participants, action, arm, env: activeEnv, withEnv: (nextEnv) => createEmailService({ ...dependencies, env: nextEnv }) };
+  return { service, runtime, storage, sent, participants, action, arm, withLock, env: activeEnv, withEnv: (nextEnv) => createEmailService({ ...dependencies, env: nextEnv }) };
 }
 
 test('template escapes input, preserves leading zeros, text mirrors pass and contains no waiver/recipient details', () => {
@@ -41,7 +41,7 @@ test('all nonblank raw records are candidates independent of payment/status; mis
 });
 test('schedules use exact Miami EST UTC instants and are race scoped', () => {
   const configs = configuredEmailCampaigns(race.id, {});
-  assert.deepEqual(configs.map((c) => c.scheduledAt), ['2026-12-19T12:00:00.000Z', '2026-12-20T10:00:00.000Z']);
+  assert.deepEqual(configs.map((c) => c.scheduledAt), ['2026-12-19T13:00:00.000Z', '2026-12-20T11:00:00.000Z']);
   assert.equal(configuredEmailCampaigns('other-race', {}).length, 0);
 });
 test('test destination must be explicitly entered and only that address receives labeled test', async () => {
@@ -76,8 +76,9 @@ test('fresh per-athlete check-in changes suppress later recipients; missing waiv
 });
 test('Sunday re-reads effective sheet state independently and reversal requalifies future campaign', async () => {
   const participants = [athlete(), { ...athlete('b'), checkedIn: true }];
-  const f = fixture({ participants, date: '2026-12-20T10:00:00Z' });
+  const f = fixture({ participants, date: '2026-12-20T11:00:00Z' });
   await f.action({ action: 'test', participantKey: 'a', testTo: 'jake@urbaniron.co' });
+  await f.action({ action: 'test', campaignId: 'sunday-check-in', participantKey: 'a', testTo: 'jake@urbaniron.co' });
   await f.action({ action: 'arm', campaignId: 'sunday-check-in' });
   participants[0].checkedIn = true; participants[1].checkedIn = false;
   await f.service.processCampaign(race.id, 'sunday-check-in');
@@ -109,7 +110,7 @@ test('provider timeout/5xx ambiguous; 429 confirmed failure; payload cannot add 
   assert.equal(outcome.status, 'accepted'); assert.deepEqual(payload.to, ['a@example.test']); assert.equal(payload.cc, undefined); assert.equal(payload.bcc, undefined);
 });
 test('expired or missed automatic campaigns are paused rather than sending old passes', async () => {
-  const f = fixture({ date: '2026-12-19T15:00:00Z' }); await f.arm();
+  const f = fixture({ date: '2026-12-19T15:01:00Z' }); await f.arm();
   await f.service.processCampaign(race.id, 'saturday-check-in'); assert.equal(f.sent.length, 1);
   assert.equal((await f.service.dashboard(race.id)).campaigns[0].state, 'Paused');
   const expired = fixture({ date: '2026-12-20T16:00:00Z' });
@@ -130,12 +131,12 @@ test('Send now uses the scheduled identity and later cron cannot duplicate recip
   assert.equal(f.sent.filter((entry) => !entry.message.subject.startsWith('[TEST]')).length, 1);
   assert.equal((await f.service.dashboard(race.id)).campaigns[0].state, 'Completed');
 });
-test('each invocation sends at most ten current recipients and resumes remaining work durably', async () => {
-  const f = fixture({ participants: [athlete(), ...Array.from({ length: 10 }, (_, i) => athlete(`person${i}`))] }); await f.arm();
+test('each invocation sends at most five current recipients and resumes remaining work durably', async () => {
+  const f = fixture({ participants: [athlete(), ...Array.from({ length: EMAIL_BATCH_LIMIT }, (_, i) => athlete(`person${i}`))] }); await f.arm();
   assert.equal((await f.service.processCampaign(race.id, 'saturday-check-in', { limit: 100 })).processed, EMAIL_BATCH_LIMIT);
   assert.equal((await f.service.dashboard(race.id)).campaigns[0].state, 'Sending');
   assert.equal((await f.service.processCampaign(race.id, 'saturday-check-in')).processed, 1);
-  assert.equal(f.sent.length, 12);
+  assert.equal(f.sent.length, EMAIL_BATCH_LIMIT + 2);
 });
 test('confirmed failure retries have distinct durable intent keys and accepted retry cannot be retried again', async () => {
   let attempt = 0;
@@ -167,7 +168,7 @@ test('individual resend uses current pass, explicit checked-in override and oper
   f.participants[0].bib = '009';
   const body = { action: 'resend', participantKey: 'a', overrideCheckedIn: true, operationId: 'resend_operation' };
   await f.action(body); await f.action(body);
-  assert.equal(f.sent.length, 2); assert.match(f.sent[1].message.subject, /Bib 009/);
+  assert.equal(f.sent.length, 2); assert.match(f.sent[1].message.text, /BIB NUMBER: 009/);
 });
 test('scheduler auth compares byte lengths safely with malformed Unicode and empty secrets', async () => {
   const { authorizedEmailJob } = await import('../api/check-in-email-job.js');
@@ -204,13 +205,13 @@ test('already exhausted job budget performs no source or provider work', async (
   const service = createEmailService({ withLock: () => assert.fail('Must not acquire lock after deadline'), loadRace: () => assert.fail('Must not read after deadline'), loadSnapshot: () => {}, env, clock: () => 100 });
   assert.deepEqual(await service.processCampaign(race.id, 'saturday-check-in', { deadlineMs: 100 }), { processed: 0, budgetExhausted: true });
 });
-test('scheduler shares the ten-recipient and clock budget across campaigns', async () => {
+test('scheduler shares the five-recipient and clock budget across campaigns', async () => {
   const { runEmailJob } = await import('../api/check-in-email-job.js');
   const received = [];
-  const result = await runEmailJob({ races: [race], env: {}, clock: () => 0, service: { processCampaign: async (raceId, campaignId, options) => { received.push(options); return { processed: Math.min(options.limit, 6) }; } } });
-  assert.deepEqual(received.map((item) => item.limit), [10, 4]);
+  const result = await runEmailJob({ races: [race], env: {}, clock: () => 0, service: { processCampaign: async (raceId, campaignId, options) => { received.push(options); return { processed: Math.min(options.limit, 3) }; } } });
+  assert.deepEqual(received.map((item) => item.limit), [5, 2]);
   assert.deepEqual(received.map((item) => item.deadlineMs), [45_000, 45_000]);
-  assert.equal(result.results.reduce((sum, item) => sum + item.processed, 0), 10);
+  assert.equal(result.results.reduce((sum, item) => sum + item.processed, 0), 5);
   let elapsed = 0; let invoked = 0;
   const budget = await runEmailJob({ races: [race], env: {}, clock: () => elapsed, service: { processCampaign: async () => { invoked += 1; elapsed += 50_000; return { processed: 1 }; } } });
   assert.equal(invoked, 1); assert.equal(budget.budgetExhausted, true);
@@ -284,7 +285,7 @@ test('shared pass places wordmark and check-in instruction inside dark card whil
   assert.ok(greeting < cardStart && cardStart < wordmark && wordmark < instruction && instruction < sponsor);
   assert.match(message.text, /URBAN IRON\nUrban Iron Miami — CHECK-IN PASS/);
   assert.match(message.text, /Show this email to the Urban Iron team at check-in\. No login required\./);
-  assert.match(message.text, /pick up your race materials/);
+  assert.match(message.text, /receive your bib/);
 });
 
 test('test readiness requires verified sender and durable coordinator but not launch-only source/scheduler gates', async () => {
@@ -351,8 +352,9 @@ test('switching provider does not bypass unknown-outcome protection or replay a 
   Object.assign(f.env, { CHECK_IN_EMAIL_PROVIDER: 'sendgrid', CHECK_IN_SENDGRID_API_KEY: 'synthetic-sendgrid-key' });
   await f.action({ action: 'test', participantKey: 'a', testTo: 'jake@urbaniron.co' });
   await assert.rejects(f.action({ action: 'arm', campaignId: 'saturday-check-in' }), /completed/);
+  await f.action({ action: 'test', campaignId: 'sunday-check-in', participantKey: 'a', testTo: 'jake@urbaniron.co' });
   await f.action({ action: 'arm', campaignId: 'sunday-check-in' });
-  await assert.rejects(f.action({ action: 'resend', participantKey: 'a' }), /unknown outcome/);
+  await assert.rejects(f.action({ action: 'resend', campaignId: 'sunday-check-in', participantKey: 'a' }), /unknown outcome/);
   assert.equal((await f.runtime.get('email-attempts', 'saturday-check-in:a')).provider, 'resend');
 });
 
@@ -367,4 +369,62 @@ test('a new provider deployment resumes an already-started campaign without trea
   assert.equal((await next.processCampaign(race.id, 'saturday-check-in')).processed, 1);
   assert.deepEqual(f.sent.filter((entry) => !entry.message.subject.startsWith('[TEST]')).map((entry) => entry.message.to), ['a@example.test', 'b@example.test']);
   assert.equal((await next.dashboard(race.id)).campaigns[0].state, 'Completed');
+});
+
+
+test('Miami pass uses the requested subject, greeting, portal link and arrival copy in HTML and text', () => {
+ const configured = emailRaceConfiguration({...race,name:'Urban Iron Miami 12.20.26'},env);
+ const message = renderCheckInEmail({race:configured,participant:athlete()});
+ assert.equal(message.subject,'Urban Iron Miami 12.20.26 check-in pass');
+ for (const content of [message.html,message.text]) {
+   assert.match(content,/Hey Alex!/);
+   assert.match(content,/Show this email to the check-in team to receive your bib\. For all race information, go to/);
+   assert.match(content,/athletes\.urbaniron\.co/); assert.match(content,/pw: fixture-access/);
+   assert.match(content,/Plan to arrive at Legacy Little River 25 minutes before your heat start time/);
+   assert.doesNotMatch(content,/Can't find your email|See you on the concrete|Here's your/);
+ }
+ assert.match(message.html,/href="https:\/\/athletes\.urbaniron\.co"/);
+ assert.equal(emailRaceConfiguration({...race,id:'other-race'},env).checkInPortalPassword,undefined);
+ assert.doesNotMatch(JSON.stringify(configuredEmailCampaigns(race.id,env)),/fixture-access/);
+});
+
+test('missing private portal configuration blocks a Miami send and never reaches the provider', async () => {
+ const f=fixture({envOverrides:{CHECK_IN_EMAIL_PORTAL_PASSWORDS_JSON:''}});
+ await assert.rejects(f.action({action:'test',participantKey:'a',testTo:'jake@urbaniron.co'}),/portal email access details/);
+ assert.equal(f.sent.length,0);
+});
+
+test('changing portal access details invalidates prior test and launch approval', async () => {
+ const f=fixture(); await f.arm();
+ const changed=f.withEnv({...f.env,CHECK_IN_EMAIL_PORTAL_PASSWORDS_JSON:JSON.stringify({[race.id]:'fixture-updated'})});
+ const dashboard=await changed.dashboard(race.id);
+ assert.equal(dashboard.campaigns[0].needsReapproval,true); assert.equal(dashboard.campaigns[0].armed,false);
+ assert.doesNotMatch(JSON.stringify(dashboard),/fixture-access|fixture-updated/);
+ await assert.rejects(changed.action(race.id,{action:'arm',campaignId:'saturday-check-in',confirmation:true,operationId:'new_access_approval'}),/successful test/);
+});
+
+
+test('Saturday and Sunday versions use distinct venue instructions and require independent tests', async () => {
+ const f=fixture();
+ const saturday=await f.action({action:'preview',campaignId:'saturday-check-in',participantKey:'a'});
+ const sunday=await f.action({action:'preview',campaignId:'sunday-check-in',participantKey:'a'});
+ assert.match(saturday.preview.text,/Check in at Solei Beach Club\./);
+ assert.doesNotMatch(saturday.preview.text,/If you didn't/);
+ assert.match(sunday.preview.text,/If you didn't check in at Solei Beach Club, you can check in at Legacy Little River\. Just please arrive at least 25 minutes before your heat\./);
+ assert.doesNotMatch(sunday.preview.text,/Miami Beach/);
+ await f.arm();
+ await assert.rejects(f.action({action:'arm',campaignId:'sunday-check-in'}),/successful test/);
+ await f.action({action:'test',campaignId:'sunday-check-in',participantKey:'a',testTo:'jake@urbaniron.co'});
+ await f.action({action:'arm',campaignId:'sunday-check-in'});
+ assert.equal((await f.service.dashboard(race.id)).campaigns.every(c=>c.testVerified&&c.armed),true);
+ await assert.rejects(f.action({action:'test',campaignId:'foreign-campaign',participantKey:'a',testTo:'jake@urbaniron.co'}),/belonging to this race/);
+});
+
+test('draft and not-yet-due campaigns do not read Sheets during scheduler ticks', async () => {
+ const f=fixture({date:'2026-12-18T12:00:00Z'});
+ let reads=0; const quiet=createEmailService({withLock:f.withLock,loadRace:async()=>{reads++;throw Error('Sheets must remain idle');},loadSnapshot:async()=>{reads++;throw Error('Sheets must remain idle');},env:f.env,now:()=>new Date('2026-12-18T12:00:00Z')});
+ assert.equal((await quiet.processCampaign(race.id,'saturday-check-in')).processed,0);
+ await f.arm();
+ assert.equal((await quiet.processCampaign(race.id,'saturday-check-in')).processed,0);
+ assert.equal(reads,0);
 });
