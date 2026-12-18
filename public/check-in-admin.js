@@ -390,8 +390,16 @@
     $('ciResend').onclick = () => askEmailAction('resend');
     const campaignClick = (event) => { const button = event.target.closest('[data-email-action]'); if (button && !button.disabled) askEmailAction(button.dataset.emailAction, button.dataset.campaign, button.dataset.participant); };
     $('ciCampaigns').onclick = campaignClick; $('ciEmailLog').onclick = campaignClick;
-    document.addEventListener('visibilitychange', () => { if (!document.hidden && active && !setupBusy) { loadRoster(); if (subtab === 'emails') loadEmails(); } });
-    window.addEventListener('focus', () => { if (active && !document.hidden && !setupBusy) { loadRoster(); if (subtab === 'emails') loadEmails(); } });
+    function backgroundRefreshAllowed() {
+      if (setupBusy) return false;
+      if (setupReview && Date.now() - setupReview.reviewedAt > SETUP_REVIEW_MAX_AGE_MS) {
+        clearSetupReview('Setup review expired. Run a fresh review before applying.');
+        setupButtonState();
+      }
+      return active && !document.hidden && !setupReview;
+    }
+    document.addEventListener('visibilitychange', () => { if (backgroundRefreshAllowed()) { loadRoster(); if (subtab === 'emails') loadEmails(); } });
+    window.addEventListener('focus', () => { if (backgroundRefreshAllowed()) { loadRoster(); if (subtab === 'emails') loadEmails(); } });
     return {
       setContext(nextRace, nextActive) {
         const changed = nextRace?.id !== race?.id;
@@ -403,9 +411,9 @@
         $('ciRaceName').textContent = race.name;
         $('ciRaceDates').textContent = race.id === 'miami-2026-12-20' ? 'December 19–20 · Saturday ~8 AM–4 PM · Sunday ~6–10 AM ET · Open/close in Overview' : `${race.date} · Check-in management · Open/close in Overview`;
         message(''); renderRoster(); selectSubtab(subtab); loadRoster();
-        timer = setInterval(() => { if (!document.hidden && active && !busyKey && !emailBusy && !setupBusy) { if (Date.now() >= rosterRetryAt) loadRoster(); if (subtab === 'emails' && Date.now() >= emailRetryAt) loadEmails(); } }, 8000);
+        timer = setInterval(() => { if (backgroundRefreshAllowed() && !busyKey && !emailBusy) { if (Date.now() >= rosterRetryAt) loadRoster(); if (subtab === 'emails' && Date.now() >= emailRetryAt) loadEmails(); } }, 8000);
       },
-      refresh() { if (active) { loadRoster(); if (subtab === 'emails') loadEmails(); } },
+      refresh() { if (backgroundRefreshAllowed()) { loadRoster(); if (subtab === 'emails') loadEmails(); } },
     };
   };
 })();

@@ -5,14 +5,16 @@ import { readFile } from 'node:fs/promises';
 const source = await readFile(new URL('../public/check-in-admin.js', import.meta.url), 'utf8');
 const settle = async () => { for(let i=0;i<4;i++) await new Promise(setImmediate); };
 function harness({ blockers = [], unresolved = [], applyGate, reviewGate, writeReady = true, warnings = [], participants = [], applyError } = {}) {
-  const elements = new Map(), requests = [], timers = [];
+  const elements = new Map(), requests = [], timers = [], documentEvents = {}, windowEvents = {};
+  let clock = Date.now();
+  class ClockDate extends Date { static now() { return clock; } }
   const el = (id) => {
     if(!elements.has(id)) elements.set(id,{id,value:id==='ciFilter'?'all':id==='ciSort'?'bib':'',innerHTML:'',textContent:'',dataset:{},style:{},hidden:false,disabled:false,checked:false,events:{},classList:{toggle(){}},setAttribute(){},addEventListener(name,fn){this.events[name]=fn;},querySelectorAll(){return [];}});
     return elements.get(id);
   };
-  const document={getElementById:el,querySelectorAll:()=>[],activeElement:null,body:{classList:{toggle(){}}},hidden:false,addEventListener(){}};
-  const window={addEventListener(){},matchMedia:()=>({matches:false})};
-  vm.runInContext(source,vm.createContext({document,window,setInterval:(callback)=>{timers.push(callback);return timers.length;},clearInterval(){},crypto:{randomUUID:()=> 'unique-operation'}}));
+  const document={getElementById:el,querySelectorAll:()=>[],activeElement:null,body:{classList:{toggle(){}}},hidden:false,addEventListener(name, callback){documentEvents[name]=callback;}};
+  const window={addEventListener(name, callback){windowEvents[name]=callback;},matchMedia:()=>({matches:false})};
+  vm.runInContext(source,vm.createContext({document,window,Date:ClockDate,setInterval:(callback)=>{timers.push(callback);return timers.length;},clearInterval(){},crypto:{randomUUID:()=> 'unique-operation'}}));
   const request=async(path,opts={})=>{
     const input=opts.body?JSON.parse(opts.body):null; requests.push({path,input});
     if(!input) return {raceId: new URL(`https://test/${path}`).searchParams.get('raceId'),participants,summary:{total:participants.length},warnings,writeReady,checkInOpen:true,snapshotVersion:'snapshot-1'};
@@ -22,7 +24,7 @@ function harness({ blockers = [], unresolved = [], applyGate, reviewGate, writeR
     return {raceId:input.raceId,dryRun:!input.apply,planVersion:'reviewed-plan',totalEligible:12,totalProjection:12,unassigned:0,blockers,unresolved,required:[],signedCount:12,identityReview:[{rawRow:2,assignmentRow:3,checkInRow:4,first:'PRIVATE_NAME',email:'PRIVATE_EMAIL',issues:['PRIVATE_DETAIL']}]};
   };
   const controller=window.createCheckInAdmin({request,raceAdminApi:p=>p,showLogin(){throw new Error('unexpected login');}});
-  return {el,requests,controller,timers};
+  return {el,requests,controller,timers,documentEvents,windowEvents,advance(ms){clock+=ms;}};
 }
 test('reviewed setup applies its exact mappings/version once and clears approval', async () => {
  let release; const h=harness({applyGate:new Promise(r=>release=r)}); h.controller.setContext({id:'r1',name:'Staging'},true);await settle();
@@ -103,4 +105,30 @@ test('only pre-initialization row noise is aggregated; post-init errors stay vis
   initialized.controller.setContext({ id: 'r1', name: 'Staging' }, true); await settle();
   assert.match(initialized.el('ciMessage').textContent, /integrity changed/);
   assert.match(initialized.el('ciRows').innerHTML, /no verified keyed|Registration or assignment changed/);
+});
+
+
+test('pending setup approval pauses all background refresh and discard resumes it', async () => {
+  const h = harness();
+  h.controller.setContext({ id: 'r1', name: 'Staging' }, true);
+  await settle(); await h.el('ciReviewWaivers').onclick();
+  const before = h.requests.length;
+  h.timers.at(-1)(); h.windowEvents.focus(); h.documentEvents.visibilitychange(); h.controller.refresh();
+  await settle();
+  assert.equal(h.requests.length, before);
+  h.el('ciCancelSetup').onclick(); h.timers.at(-1)(); await settle();
+  assert.equal(h.requests.length, before + 1);
+});
+
+test('expired setup approval is cleared and polling resumes', async () => {
+  const h = harness();
+  h.controller.setContext({ id: 'r1', name: 'Staging' }, true);
+  await settle(); await h.el('ciReviewRows').onclick();
+  h.el('ciSetupConfirm').checked = true;
+  const before = h.requests.length;
+  h.advance(5 * 60 * 1000 + 1); h.timers.at(-1)(); await settle();
+  assert.equal(h.requests.length, before + 1);
+  assert.equal(h.el('ciSetupApproval').hidden, true);
+  assert.equal(h.el('ciSetupConfirm').checked, false);
+  assert.match(h.el('ciReadinessResult').textContent, /expired/);
 });
