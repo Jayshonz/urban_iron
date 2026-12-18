@@ -198,3 +198,22 @@ test('email dashboard failure remains visible instead of an indefinite loading l
  assert.match(h.el('ciEmailConfig').textContent,/Another race operation/);
  assert.doesNotMatch(h.el('ciEmailConfig').textContent,/Loading/);
 });
+
+
+test('email view polls only email readiness every thirty seconds without duplicate roster reads', async () => {
+ const h=harness(); h.controller.setContext({id:'r1',name:'Race'},true); await settle();
+ h.el('ciEmailTab').onclick(); await settle();
+ const before=h.requests.length;
+ h.advance(8000); h.timers.at(-1)(); h.windowEvents.focus(); h.documentEvents.visibilitychange(); await settle();
+ assert.equal(h.requests.length,before,'no duplicate read during email cooldown');
+ h.advance(22001); h.timers.at(-1)(); await settle();
+ assert.equal(h.requests.length,before+1); assert.match(h.requests.at(-1).path,/^admin-check-in-email\?/);
+ assert.match(h.el('ciSync').textContent,/30 seconds/);
+});
+
+test('returning to athletes refreshes the roster before permitting check-in', async () => {
+ const h=harness(); h.controller.setContext({id:'r1',name:'Race'},true); await settle();
+ h.el('ciEmailTab').onclick(); await settle(); const before=h.requests.length;
+ h.el('ciAthleteTab').onclick(); await settle();
+ assert.equal(h.requests.length,before+1); assert.match(h.requests.at(-1).path,/^admin-check-in\?/);
+});
