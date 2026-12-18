@@ -4,8 +4,9 @@ import test from 'node:test';
 import { readFile } from 'node:fs/promises';
 const source = await readFile(new URL('../public/check-in-admin.js', import.meta.url), 'utf8');
 const settle = async () => { for(let i=0;i<4;i++) await new Promise(setImmediate); };
-function harness({ blockers = [], unresolved = [], applyGate, reviewGate, writeReady = true, warnings = [], participants = [], applyError, mutationGate, mutationError, rosterGate, emailGate, emailError, campaigns = [] } = {}) {
-  const elements = new Map(), requests = [], timers = [], documentEvents = {}, windowEvents = {};
+function harness({ blockers = [], unresolved = [], applyGate, reviewGate, writeReady = true, warnings = [], participants = [], applyError, mutationGate, mutationError, rosterGate, emailGate, emailError, campaigns = [], rosterErrors = [], emailSendGate } = {}) {
+  const elements = new Map(), requests = [], timers = [], documentEvents = {}, windowEvents = {}, deadlines = new Map();
+  let timeoutId = 0;
   let clock = Date.now();
   class ClockDate extends Date { static now() { return clock; } }
   const el = (id) => {
@@ -14,7 +15,7 @@ function harness({ blockers = [], unresolved = [], applyGate, reviewGate, writeR
   };
   const document={getElementById:el,querySelectorAll:()=>[],activeElement:null,body:{classList:{toggle(){}}},hidden:false,addEventListener(name, callback){documentEvents[name]=callback;}};
   const window={addEventListener(name, callback){windowEvents[name]=callback;},matchMedia:()=>({matches:false})};
-  vm.runInContext(source,vm.createContext({document,window,Date:ClockDate,setInterval:(callback)=>{timers.push(callback);return timers.length;},clearInterval(){},crypto:{randomUUID:()=> 'unique-operation'}}));
+  vm.runInContext(source,vm.createContext({document,window,Date:ClockDate,AbortController,setTimeout:(callback,ms)=>{const id=++timeoutId;deadlines.set(id,{callback,ms});return id;},clearTimeout:(id)=>deadlines.delete(id),setInterval:(callback)=>{timers.push(callback);return timers.length;},clearInterval(){},crypto:{randomUUID:()=> 'unique-operation'}}));
   const request=async(path,opts={})=>{
     const input=opts.body?JSON.parse(opts.body):null; requests.push({path,input});
     if (!input && path.startsWith('admin-check-in-email?')) {
@@ -22,8 +23,10 @@ function harness({ blockers = [], unresolved = [], applyGate, reviewGate, writeR
       if (emailError) throw emailError;
       return {raceId:new URL(`https://test/${path}`).searchParams.get('raceId'),participants,campaigns,log:[],configuration:{configured:true,enabled:true,testReady:true,blockingReasons:[]}};
     }
+    if (!input && rosterErrors.length) throw rosterErrors.shift();
     if (!input && rosterGate) await rosterGate;
     if(!input) return {raceId: new URL(`https://test/${path}`).searchParams.get('raceId'),participants,summary:{total:participants.length},warnings,writeReady,checkInOpen:true,snapshotVersion:'snapshot-1'};
+    if (input?.action === 'test' && emailSendGate) await emailSendGate;
     if(opts.method === 'PATCH' && input.participantKey) {
       if (mutationGate) await mutationGate;
       if (mutationError) throw mutationError;
@@ -35,7 +38,7 @@ function harness({ blockers = [], unresolved = [], applyGate, reviewGate, writeR
     return {raceId:input.raceId,dryRun:!input.apply,planVersion:'reviewed-plan',totalEligible:12,totalProjection:12,unassigned:0,blockers,unresolved,required:[],signedCount:12,identityReview:[{rawRow:2,assignmentRow:3,checkInRow:4,first:'PRIVATE_NAME',email:'PRIVATE_EMAIL',issues:['PRIVATE_DETAIL']}]};
   };
   const controller=window.createCheckInAdmin({request,raceAdminApi:p=>p,showLogin(){throw new Error('unexpected login');}});
-  return {el,requests,controller,timers,documentEvents,windowEvents,advance(ms){clock+=ms;}};
+  return {el,requests,controller,timers,documentEvents,windowEvents,advance(ms){clock+=ms;},expireTimeout(ms){const entry=[...deadlines].find(([,v])=>v.ms===ms);assert.ok(entry,`pending ${ms}ms timeout`);deadlines.delete(entry[0]);entry[1].callback();}};
 }
 test('reviewed setup applies its exact mappings/version once and clears approval', async () => {
  let release; const h=harness({applyGate:new Promise(r=>release=r)}); h.controller.setContext({id:'r1',name:'Staging'},true);await settle();
@@ -228,4 +231,68 @@ test('test send uses the selected email version and version changes clear the ol
  h.el('ciTest').onclick(); await settle();
  const sent=h.requests.find(r=>r.input?.action==='test').input;
  assert.equal(sent.campaignId,'sunday-check-in'); assert.equal(sent.participantKey,'sample'); assert.equal(sent.testTo,'jake@urbaniron.co');
+});
+
+
+test('a lost save response releases the table and reconciles without replaying the write', async () => {
+ let release;
+ const person={participantKey:'a',first:'Sample',last:'Runner',bib:'1',waiverStatus:'signed',version:'v1',issues:[]};
+ const h=harness({participants:[person],mutationGate:new Promise(resolve=>release=resolve)});
+ h.controller.setContext({id:'r1',name:'Race'},true); await settle();
+ const click=()=>h.el('ciRows').onclick({target:{closest:()=>({disabled:false,dataset:{person:'a',ciAction:'check'}})}});
+ click(); await settle(); h.expireTimeout(35000); await settle();
+ assert.equal(h.requests.filter(r=>r.input?.desiredCheckedIn).length,1,'unknown save is never replayed');
+ assert.match(h.requests.at(-1).path,/admin-check-in\?/,'timeout reloads authoritative state');
+ assert.doesNotMatch(h.el('ciRows').innerHTML,/Saving…|✓ Done/);
+ release(); await settle();
+ assert.doesNotMatch(h.el('ciRows').innerHTML,/✓ Done/,'late timed-out response cannot overwrite reconciliation');
+ click(); await settle();
+ assert.equal(h.requests.filter(r=>r.input?.desiredCheckedIn).length,2,'a new deliberate action works without a page reload');
+});
+
+test('a stalled roster refresh times out and Retry works without reloading the page', async () => {
+ let release; const h=harness({rosterGate:new Promise(resolve=>release=resolve)});
+ h.controller.setContext({id:'r1',name:'Race'},true); await settle();
+ h.expireTimeout(20000); await settle();
+ assert.equal(h.el('ciRetry').hidden,false); assert.match(h.el('ciMessage').textContent,/refresh timed out/);
+ release(); await settle();
+ h.el('ciRetry').onclick(); await settle();
+ assert.equal(h.requests.length,2); assert.equal(h.el('ciRetry').hidden,true);
+ assert.match(h.el('ciSync').textContent,/Last synced/);
+});
+
+test('a stalled email read releases loading and explains athlete selection after Retry', async () => {
+ let release; const h=harness({emailGate:new Promise(resolve=>release=resolve),campaigns:[{campaignId:'saturday-check-in',name:'Saturday'}]});
+ h.controller.setContext({id:'r1',name:'Race'},true); await settle();
+ h.el('ciEmailTab').onclick(); await settle(); h.expireTimeout(20000); await settle();
+ assert.match(h.el('ciEmailActionStatus').textContent,/refresh timed out/);
+ release(); await settle(); h.el('ciRetry').onclick(); await settle();
+ assert.match(h.el('ciEmailActionStatus').textContent,/Choose an email version and an athlete/);
+ h.el('ciEmailVersion').value='saturday-check-in'; h.el('ciEmailAthlete').value='a'; h.el('ciEmailAthlete').onchange();
+ assert.equal(h.el('ciTest').disabled,false); assert.equal(h.el('ciPreview').disabled,false);
+ assert.match(h.el('ciEmailActionStatus').textContent,/Ready to preview/);
+});
+
+test('temporary race lock conflicts retry reads but never replay a mutation', async () => {
+ const busy=Object.assign(new Error('Another operation is running'),{status:409,code:'RACE_BUSY'});
+ const person={participantKey:'a',first:'Sample',last:'Runner',bib:'1',waiverStatus:'signed',version:'v1',issues:[]};
+ const h=harness({rosterErrors:[busy],mutationError:busy,participants:[person]});
+ h.controller.setContext({id:'r1',name:'Race'},true); await settle(); h.expireTimeout(250); await settle();
+ assert.equal(h.requests.length,2); assert.match(h.el('ciSync').textContent,/Last synced/);
+ h.el('ciRows').onclick({target:{closest:()=>({disabled:false,dataset:{person:'a',ciAction:'check'}})}}); await settle();
+ assert.equal(h.requests.filter(r=>r.input?.desiredCheckedIn).length,1);
+ assert.match(h.el('ciSync').textContent,/Last synced/);
+});
+
+
+test('an interrupted test send reloads delivery status and never resends automatically', async () => {
+ let release; const h=harness({emailSendGate:new Promise(resolve=>release=resolve),campaigns:[{campaignId:'saturday-check-in',name:'Saturday'}]});
+ h.controller.setContext({id:'r1',name:'Race'},true); await settle(); h.el('ciEmailTab').onclick(); await settle();
+ h.el('ciEmailVersion').value='saturday-check-in'; h.el('ciEmailAthlete').value='a'; h.el('ciTestTo').value='jake@urbaniron.co';
+ h.el('ciTest').onclick(); await settle(); h.expireTimeout(35000); await settle();
+ assert.equal(h.requests.filter(r=>r.input?.action==='test').length,1);
+ assert.match(h.requests.at(-1).path,/admin-check-in-email\?/,'read delivery ledger after an unknown send response');
+ assert.equal(h.el('ciTest').disabled,false,'loading is released after authoritative refresh');
+ release(); await settle();
+ assert.equal(h.requests.filter(r=>r.input?.action==='test').length,1);
 });

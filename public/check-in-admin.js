@@ -14,7 +14,39 @@
     return haystack.includes(normalize(query)) && (filter === 'all' || filter === 'pending' && !p.checkedIn || filter === 'done' && p.checkedIn || filter === 'waiver' && !signed(p));
   }).sort((a, b) => (sort === 'name' ? nameOf(a).localeCompare(nameOf(b)) : sort === 'heat' ? numeric(a.heatNumber, b.heatNumber) || numeric(a.bib, b.bib) : numeric(a.bib, b.bib)) || nameOf(a).localeCompare(nameOf(b)));
   const dateTime = (value) => value ? new Date(value).toLocaleString('en-US', { timeZone: 'America/New_York', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' }) : '';
-  window.createCheckInAdmin = ({ request, raceAdminApi, showLogin }) => {
+  window.createCheckInAdmin = ({ request: sendRequest, raceAdminApi, showLogin }) => {
+    // Bound both fetch and response parsing. A lost connection must release the
+    // UI's loading flags; a timed-out write is reconciled, never blindly resent.
+    async function request(path, options = {}) {
+      const controller = new AbortController();
+      let deadline;
+      const readOnly = !options.method || options.method === 'GET';
+      const send = async () => {
+        for (let attempt = 0; ; attempt += 1) {
+          try { return await sendRequest(path, { ...options, signal: controller.signal }); }
+          catch (error) {
+            // A rejected lock has done no source work. Let another staff device
+            // finish before retrying a read; mutations are submitted only once.
+            if (!readOnly || error.code !== 'RACE_BUSY' || attempt >= 2 || controller.signal.aborted) throw error;
+            await new Promise((resolve) => setTimeout(resolve, 250 * (attempt + 1)));
+            if (controller.signal.aborted) throw error;
+          }
+        }
+      };
+      try {
+        return await Promise.race([
+          send(),
+          new Promise((_, reject) => {
+            deadline = setTimeout(() => {
+              reject(Object.assign(new Error(options.method && options.method !== 'GET'
+                ? 'The save response timed out. Checking current status before allowing another change.'
+                : 'The refresh timed out. Retry to load current race data.'), { code: 'REQUEST_TIMEOUT' }));
+              controller.abort();
+            }, options.method && options.method !== 'GET' ? 35000 : 20000);
+          }),
+        ]);
+      } finally { clearTimeout(deadline); }
+    }
     const $ = (id) => document.getElementById(id);
     let race = null, active = false, subtab = 'athletes', epoch = 0, timer = null, loading = false, emailLoading = false;
     let roster = null, emailData = null, stale = true, pending = null, busyKey = '', emailBusy = false, previewSequence = 0;
@@ -196,6 +228,14 @@
       $('ciPreview').disabled = !selected || busy;
       $('ciTest').disabled = !selected || busy || !testReady();
       $('ciResend').disabled = !selected || busy || !productionReady() || !launched;
+      const reason = emailBusy ? 'Processing email request…'
+        : emailLoading || loading ? 'Refreshing current race data…'
+        : emailError || (!emailData ? 'Load email configuration before sending.'
+          : !selected ? 'Choose an email version and an athlete to enable preview and test sending.'
+            : !testReady() ? (emailData.configuration?.testBlockingReasons || []).join(' ') || 'Email test sending is not ready.'
+              : 'Ready to preview or send a test to the address below.');
+      $('ciEmailActionStatus').textContent = reason;
+      $('ciPreview').title = $('ciTest').title = reason;
       document.querySelectorAll('[data-email-action]').forEach((button) => {
         const action = button.dataset.emailAction;
         const campaign = emailData?.campaigns?.find((item) => item.campaignId === button.dataset.campaign);
@@ -215,13 +255,13 @@
       renderAthleteOptions(); emailButtonState(); status();
     }
     async function loadEmails() {
-      if (!active || !race || subtab !== 'emails' || emailLoading || loading) return;
+      if (!active || !race || subtab !== 'emails' || emailLoading || loading || emailBusy || busyKey) return;
       const id = race.id, generation = epoch; emailLoading = true; emailButtonState();
       try {
         const data = await request(`${raceAdminApi('admin-check-in-email')}?raceId=${encodeURIComponent(id)}`);
         if (!current(id, generation)) return;
         if (data.raceId !== id) throw new Error('Email race mismatch. Refresh before sending.');
-        emailData = data; emailError = ''; emailLastSync = new Date().toISOString(); emailNextRefreshAt = Date.now() + EMAIL_REFRESH_MS; emailFailures = 0; emailRetryAt = 0; renderEmails();
+        emailData = data; emailError = ''; emailLastSync = new Date().toISOString(); emailNextRefreshAt = Date.now() + EMAIL_REFRESH_MS; emailFailures = 0; emailRetryAt = 0; $('ciRetry').hidden = true; renderEmails();
       } catch (error) { if (current(id, generation)) { emailData = null; emailError = error.message || 'Unable to load email configuration. Retry after refreshing.'; emailFailures += 1; emailRetryAt = Date.now() + Math.min(60000, 8000 * 2 ** (emailFailures - 1)); renderEmails(); fail(error); } }
       finally { if (generation === epoch) { emailLoading = false; emailButtonState(); if (current(id, generation) && subtab === 'athletes' && stale) loadRoster(); } }
     }
@@ -252,8 +292,19 @@
           message(preview.issues?.length ? `Preview needs attention: ${preview.issues.join(' ')}` : 'Exact email preview loaded.');
           return preview;
         } else { message(data.outcome ? `Provider outcome: ${data.outcome.status}. ${data.message || data.outcome.reason || 'Review the delivery log.'}` : data.message || 'Email action recorded. Review campaign state and delivery outcomes below.', data.outcome && data.outcome.status !== 'accepted'); if (data.raceId === id) { emailData = data; emailError = ''; emailLastSync = new Date().toISOString(); emailNextRefreshAt = Date.now() + EMAIL_REFRESH_MS; renderEmails(); } else await loadEmails(); }
-      } catch (error) { if (current(id, generation)) fail(error); }
-      finally { if (current(id, generation)) { emailBusy = false; emailButtonState(); } }
+      } catch (error) {
+        if (current(id, generation)) {
+          if (action !== 'preview') { emailData = null; emailError = error.message || 'Reload delivery status before sending again.'; }
+          fail(error);
+        }
+      }
+      finally {
+        if (current(id, generation)) {
+          emailBusy = false; emailButtonState();
+          if (subtab === 'emails' && !emailData) loadEmails();
+          else if (subtab === 'athletes' && stale) loadRoster();
+        }
+      }
     }
     async function askEmailAction(action, campaignId = '', explicitParticipantKey = '') {
       const id = race?.id, generation = epoch;
