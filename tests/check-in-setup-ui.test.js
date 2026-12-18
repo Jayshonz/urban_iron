@@ -4,7 +4,7 @@ import test from 'node:test';
 import { readFile } from 'node:fs/promises';
 const source = await readFile(new URL('../public/check-in-admin.js', import.meta.url), 'utf8');
 const settle = async () => { for(let i=0;i<4;i++) await new Promise(setImmediate); };
-function harness({ blockers = [], unresolved = [], applyGate, reviewGate, writeReady = true, warnings = [], participants = [], applyError } = {}) {
+function harness({ blockers = [], unresolved = [], applyGate, reviewGate, writeReady = true, warnings = [], participants = [], applyError, mutationGate, mutationError } = {}) {
   const elements = new Map(), requests = [], timers = [], documentEvents = {}, windowEvents = {};
   let clock = Date.now();
   class ClockDate extends Date { static now() { return clock; } }
@@ -18,6 +18,11 @@ function harness({ blockers = [], unresolved = [], applyGate, reviewGate, writeR
   const request=async(path,opts={})=>{
     const input=opts.body?JSON.parse(opts.body):null; requests.push({path,input});
     if(!input) return {raceId: new URL(`https://test/${path}`).searchParams.get('raceId'),participants,summary:{total:participants.length},warnings,writeReady,checkInOpen:true,snapshotVersion:'snapshot-1'};
+    if(opts.method === 'PATCH' && input.participantKey) {
+      if (mutationGate) await mutationGate;
+      if (mutationError) throw mutationError;
+      return { raceId: input.raceId, participants: participants.map(p => ({...p, checkedIn: input.desiredCheckedIn, version: 'saved-version'})), summary: {total:participants.length}, warnings, writeReady, checkInOpen:true, snapshotVersion:'snapshot-2' };
+    }
     if(!input.apply && reviewGate) await reviewGate;
     if(input.apply && applyGate) await applyGate;
     if(input.apply && applyError) throw applyError;
@@ -131,4 +136,34 @@ test('expired setup approval is cleared and polling resumes', async () => {
   assert.equal(h.el('ciSetupApproval').hidden, true);
   assert.equal(h.el('ciSetupConfirm').checked, false);
   assert.match(h.el('ciReadinessResult').textContent, /expired/);
+});
+
+
+test('check-in shows pending feedback immediately and uses confirmed PATCH without a redundant GET', async () => {
+  let release;
+  const participant = {participantKey:'synthetic-key',first:'Sample',last:'Runner',bib:'1',waiverStatus:'signed',version:'v1',issues:[]};
+  const h = harness({participants:[participant],mutationGate:new Promise(resolve=>release=resolve)});
+  h.controller.setContext({id:'r1',name:'Race'},true); await settle();
+  const before = h.requests.length;
+  const button = {disabled:false,dataset:{person:participant.participantKey,ciAction:'check'}};
+  h.el('ciRows').onclick({target:{closest:()=>button}});
+  assert.match(h.el('ciRows').innerHTML,/Saving…/);
+  assert.doesNotMatch(h.el('ciRows').innerHTML,/✓ Done/);
+  assert.match(h.el('ciMessage').textContent,/Saving check-in/);
+  h.timers.at(-1)(); h.windowEvents.focus(); h.documentEvents.visibilitychange();
+  await settle(); assert.equal(h.requests.length,before+1,'background refresh cannot compete with save');
+  release(); await settle();
+  assert.match(h.el('ciRows').innerHTML,/✓ Done/);
+  assert.equal(h.requests.length,before+1,'PATCH already contains verified roster');
+});
+
+test('failed check-in still reloads authoritative status instead of claiming success', async () => {
+  const participant = {participantKey:'synthetic-key',first:'Sample',last:'Runner',bib:'1',waiverStatus:'signed',version:'v1',issues:[]};
+  const h = harness({participants:[participant],mutationError:new Error('Save interrupted')});
+  h.controller.setContext({id:'r1',name:'Race'},true); await settle();
+  const before=h.requests.length;
+  h.el('ciRows').onclick({target:{closest:()=>({disabled:false,dataset:{person:participant.participantKey,ciAction:'check'}})}});
+  await settle();
+  assert.equal(h.requests.length,before+2);
+  assert.doesNotMatch(h.el('ciRows').innerHTML,/✓ Done/);
 });
