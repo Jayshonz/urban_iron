@@ -384,6 +384,8 @@ test('Miami pass uses the requested subject, greeting, portal link and arrival c
    assert.doesNotMatch(content,/Can't find your email|See you on the concrete|Here's your/);
  }
  assert.match(message.html,/href="https:\/\/athletes\.urbaniron\.co"/);
+ assert.match(message.html,/athletes\.urbaniron\.co<\/a> \(pw: fixture-access\)/);
+ assert.match(message.text,/athletes\.urbaniron\.co \(pw: fixture-access\)/);
  assert.equal(emailRaceConfiguration({...race,id:'other-race'},env).checkInPortalPassword,undefined);
  assert.doesNotMatch(JSON.stringify(configuredEmailCampaigns(race.id,env)),/fixture-access/);
 });
