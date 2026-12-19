@@ -10,7 +10,7 @@ function harness({ blockers = [], unresolved = [], applyGate, reviewGate, writeR
   let clock = Date.now();
   class ClockDate extends Date { static now() { return clock; } }
   const el = (id) => {
-    if(!elements.has(id)) elements.set(id,{id,value:id==='ciFilter'?'all':id==='ciSort'?'bib':'',innerHTML:'',textContent:'',dataset:{},style:{},hidden:false,disabled:false,checked:false,events:{},classList:{toggle(){}},reportValidity(){return true;},setAttribute(){},addEventListener(name,fn){this.events[name]=fn;},querySelectorAll(){return [];}});
+    if(!elements.has(id)) elements.set(id,{id,value:id==='ciFilter'?'all':id==='ciSort'?'bib':'',innerHTML:'',textContent:'',dataset:{},style:{},hidden:false,disabled:false,checked:false,events:{},classList:{toggle(){}},reportValidity(){return true;},setAttribute(){},addEventListener(name,fn){this.events[name]=fn;},querySelectorAll(){return [];},querySelector(){return null;}});
     return elements.get(id);
   };
   const document={getElementById:el,querySelectorAll:()=>[],activeElement:null,body:{classList:{toggle(){}}},hidden:false,addEventListener(name, callback){documentEvents[name]=callback;}};
@@ -30,7 +30,7 @@ function harness({ blockers = [], unresolved = [], applyGate, reviewGate, writeR
     if(opts.method === 'PATCH' && input.participantKey) {
       if (mutationGate) await mutationGate;
       if (mutationError) throw mutationError;
-      return { raceId: input.raceId, participants: participants.map(p => ({...p, checkedIn: input.desiredCheckedIn, version: 'saved-version'})), summary: {total:participants.length}, warnings, writeReady, checkInOpen:true, snapshotVersion:'snapshot-2' };
+      return { raceId: input.raceId, participants: participants.map(p => p.participantKey !== input.participantKey ? p : ({...p, ...(input.action === 'save-emergency-contact' ? {emergencyContact:input.emergencyContact,emergencyContactMissing:false} : {checkedIn:input.desiredCheckedIn}), version: 'saved-version'})), summary: {total:participants.length}, warnings, writeReady, checkInOpen:true, snapshotVersion:'snapshot-2' };
     }
     if(!input.apply && reviewGate) await reviewGate;
     if(input.apply && applyGate) await applyGate;
@@ -295,4 +295,23 @@ test('an interrupted test send reloads delivery status and never resends automat
  assert.equal(h.el('ciTest').disabled,false,'loading is released after authoritative refresh');
  release(); await settle();
  assert.equal(h.requests.filter(r=>r.input?.action==='test').length,1);
+});
+
+
+test('emergency contact form preserves draft during polling and submits only the chosen athlete', async () => {
+ const participant={participantKey:'contact-key',first:'Sample',last:'Runner',bib:'001',waiverStatus:'signed',version:'v1',issues:[],emergencyContactMissing:true,emergencyContact:{name:'',phone:''}};
+ const h=harness({participants:[participant]});h.controller.setContext({id:'r1',name:'Race'},true);await settle();
+ const choose={disabled:false,dataset:{person:participant.participantKey,ciAction:'emergency-contact'},closest:()=>null};
+ h.el('ciRows').onclick({target:{closest:()=>choose}});
+ const change=(field,value)=>h.el('ciRows').oninput({target:{dataset:{ciContact:field},value,setCustomValidity(){}}});
+ change('name','Test Contact');change('phone','+1 202 555 0199');
+ const before=h.requests.length;h.timers.at(-1)();h.windowEvents.focus();await settle();assert.equal(h.requests.length,before,'do not replace a contact draft with background refresh');
+ const phone={value:'+1 202 555 0199',reportValidity:()=>true};const form={querySelectorAll:()=>[{reportValidity:()=>true},phone],querySelector:()=>phone};
+ const confirm={disabled:false,dataset:{person:participant.participantKey,ciAction:'confirm'},closest:()=>form};
+ h.el('ciRows').onclick({target:{closest:()=>confirm}});await settle();
+ const cmd=h.requests.find(r=>r.input?.action==='save-emergency-contact');
+ assert.equal(cmd.input.participantKey,'contact-key');assert.equal(cmd.input.confirmation,true);assert.equal(cmd.input.expectedVersion,'v1');
+ assert.deepEqual(cmd.input.emergencyContact,{name:'Test Contact',phone:'+1 202 555 0199'});
+ assert.match(h.el('ciMessage').textContent,/Emergency contact saved/);
+ assert.match(h.el('ciRows').innerHTML,/Review emergency contact/);
 });
