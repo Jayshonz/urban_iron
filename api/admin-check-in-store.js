@@ -670,14 +670,32 @@ export async function initializeCheckInRows({ sheets, race, runtime, input = {},
     }
   }
   const protection = (range, description) => ({ addProtectedRange: { protectedRange: { range, description, warningOnly: false, editors: { users: [editor] } } } });
-  requests.push(protection({ sheetId: checkInTab.properties.sheetId, startColumnIndex: 1, endColumnIndex: 8 }, `Urban Iron stable check-in identities ${race.id}`));
-  requests.push(protection({ sheetId: keySheetId }, `Urban Iron check-in key mapping ${race.id}`));
+  const protectOnce = (range, description) => {
+    const existing = sources.tabs.flatMap((tab) => tab.protectedRanges || []).some((entry) => entry.description === description
+      && entry.range?.sheetId === range.sheetId
+      && ['startRowIndex', 'endRowIndex', 'startColumnIndex', 'endColumnIndex'].every((key) => entry.range[key] === range[key]));
+    if (!existing) requests.push(protection(range, description));
+  };
+  protectOnce({ sheetId: checkInTab.properties.sheetId, startColumnIndex: 1, endColumnIndex: 8 }, `Urban Iron stable check-in identities ${race.id}`);
+  protectOnce({ sheetId: keySheetId }, `Urban Iron check-in key mapping ${race.id}`);
   for (const person of plan.projection.filter((candidate) => candidate.manual || candidate.portal)) {
     // Existing manual check-ins retain their flags and receive the same per-athlete source protection.
     if (person.rawRow && person.assignmentRow) requests.push(...sourceLockRequests(sources, race, person, true));
   }
   await runtime.set('migration', 'initialization', { status: 'intent', planVersion: plan.planVersion, backupName: plan.backupName, backupSheetId, createdAt: nowDate(now).toISOString() });
-  await sheets.spreadsheets.batchUpdate({ spreadsheetId: race.raceSheetId, requestBody: { requests } }, { timeout: 10000 });
+  try {
+    await sheets.spreadsheets.batchUpdate({ spreadsheetId: race.raceSheetId, requestBody: { requests } }, { timeout: 10000 });
+  } catch (error) {
+    // Sheets validates the entire batch before applying any subrequest. Only an
+    // explicit INVALID_ARGUMENT response proves no writes occurred; timeouts and
+    // other uncertain outcomes keep the durable intent for reconciliation.
+    if (error.response?.status === 400 && error.response?.data?.error?.status === 'INVALID_ARGUMENT') {
+      await runtime.set('migration-history', `rejected:${plan.planVersion}`, { status: 'rejected', backupName: plan.backupName, rejectedAt: nowDate(now).toISOString(), reason: 'Sheets rejected batch validation before applying any changes' });
+      await runtime.set('migration', 'initialization', priorMigration || { status: 'rejected', planVersion: plan.planVersion });
+      fail(400, 'MIGRATION_REJECTED', 'Google Sheets rejected the setup update before making changes. Review the source and retry a fresh setup plan.');
+    }
+    throw error;
+  }
   const verified = await buildState({ sheets, race, runtime, now });
   if (verified.integrity.issues.length) fail(409, 'MIGRATION_READBACK_FAILED', 'Stable row initialization needs reconciliation; no check-in writes are enabled.');
   const backupVerified = verified.sources.tabs.some((tab) => tab.properties.sheetId === backupSheetId && tab.properties.title === plan.backupName);
