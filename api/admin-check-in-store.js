@@ -404,7 +404,7 @@ function operationSignature(raceId, kind, input) {
   return hash([raceId, kind, input.participantKey, kind === 'emergency-contact' ? cleanEmergencyContact(input.emergencyContact) : kind === 'waiver' ? input.desiredWaiverStatus : input.desiredCheckedIn]);
 }
 
-function cleanEmergencyContact(value) { return { name: text(value?.name), phone: text(value?.phone) }; }
+function cleanEmergencyContact(value) { return { name: text(value?.name), phone: text(value?.phone).replace(/\s+/g, ' ').replace(/[\u2010-\u2015\u2212]/g, '-') }; }
 function validEmergencyContact(value) {
   const { name, phone } = cleanEmergencyContact(value);
   const digits = phone.replace(/\D/g, '');

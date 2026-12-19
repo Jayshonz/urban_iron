@@ -595,3 +595,11 @@ test('an interrupted contact write is reconciled by the same operation without a
  const result=await saveAdminEmergencyContact({...f.options,input:cmd});
  assert.equal(result.recovered,true);assert.equal(result.participant.emergencyContactMissing,false);assert.equal(writes,1);
 });
+
+
+test('ordinary pasted phone spacing and dash variants do not falsely block a complete contact', async () => {
+ const f=contactAssignments(await fixture().initialize(),'Fixture Contact','(202)\u00a0555\u20110199');
+ const p=await person(f);assert.equal(p.emergencyContactMissing,false);
+ const saved=await saveAdminEmergencyContact({...f.options,input:contactInput(p,{emergencyContact:{name:'Fixture Contact',phone:'(202)\u00a0555\u20110199'}})});
+ assert.equal(saved.participant.emergencyContactMissing,false);assert.equal(f.tables.Raw[1][7],'(202) 555-0199');
+});
