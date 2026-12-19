@@ -76,6 +76,11 @@ function fixture({ manual = false, portal = false, rawExtra = [], initialized = 
       },
     },
     async batchUpdate({ requestBody }) {
+      const wholeSheet = range => range && ['startRowIndex','endRowIndex','startColumnIndex','endColumnIndex'].every(k=>range[k]===undefined);
+      for (const req of requestBody.requests) if (req.addProtectedRange && wholeSheet(req.addProtectedRange.protectedRange.range)
+        && protections.some(p=>p.range.sheetId===req.addProtectedRange.protectedRange.range.sheetId && wholeSheet(p.range))) {
+        throw Object.assign(new Error('Sheet already has sheet protection'),{response:{status:400,data:{error:{status:'INVALID_ARGUMENT'}}}});
+      }
       writes.push(requestBody);
       for (const request of requestBody.requests) {
         if (request.duplicateSheet) {
@@ -602,4 +607,37 @@ test('ordinary pasted phone spacing and dash variants do not falsely block a com
  const p=await person(f);assert.equal(p.emergencyContactMissing,false);
  const saved=await saveAdminEmergencyContact({...f.options,input:contactInput(p,{emergencyContact:{name:'Fixture Contact',phone:'(202)\u00a0555\u20110199'}})});
  assert.equal(saved.participant.emergencyContactMissing,false);assert.equal(f.tables.Raw[1][7],'(202) 555-0199');
+});
+
+
+function addLateRegistration(f) {
+ f.tables.Raw.push(['Late Runner','late@example.test','2026-12-19 15:00:00','XL','','','Fixture Contact','2025550199']);
+ f.tables.Assignments.push(['2','8:00 AM','Open 2','002','Vibes','Late','Runner','late@example.test','XL']);
+}
+
+test('adding a late registration reuses sheet protection and preserves existing check-ins and identities', async () => {
+ const f=await fixture({manual:true}).initialize();
+ const before=structuredClone(f.tables['Check-in Morning'][1]);
+ const keyBefore=structuredClone(f.tables['Check-in Keys'][1]);
+ const protectionsBefore=structuredClone(f.protections);
+ addLateRegistration(f);
+ const plan=await initializeCheckInRows(f.options);assert.deepEqual(plan.blockers,[]);
+ const result=await initializeCheckInRows({...f.options,input:{apply:true,confirmation:true,expectedPlanVersion:plan.planVersion}});
+ assert.equal(result.initialized,true);assert.deepEqual(f.tables['Check-in Morning'][1],before);assert.deepEqual(f.tables['Check-in Keys'][1],keyBefore);
+ assert.deepEqual(f.protections,protectionsBefore,'existing protections are neither duplicated nor removed');
+ const state=await loadAdminCheckIn(f.options);assert.equal(state.participants.length,2);
+ const late=state.participants.find(p=>p.email==='late@example.test');assert.deepEqual(late.issues,[]);assert.equal(late.checkedIn,false);assert.equal(late.waiverStatus,'unknown');
+});
+
+test('an explicit Sheets validation rejection restores the prior migration, while uncertain failures retain their intent', async () => {
+ for (const definite of [true,false]) {
+  const f=await fixture().initialize();const prior=await f.runtime.get('migration','initialization');addLateRegistration(f);
+  const original=f.options.sheets.spreadsheets.batchUpdate;
+  f.options.sheets.spreadsheets.batchUpdate=async()=>{throw definite?Object.assign(new Error('Invalid batch'),{response:{status:400,data:{error:{status:'INVALID_ARGUMENT'}}}}):new Error('Connection lost');};
+  const review=await initializeCheckInRows(f.options);
+  await assert.rejects(initializeCheckInRows({...f.options,input:{apply:true,confirmation:true,expectedPlanVersion:review.planVersion}}));
+  const current=await f.runtime.get('migration','initialization');
+  if(definite){assert.deepEqual(current,prior);f.options.sheets.spreadsheets.batchUpdate=original;const next=await initializeCheckInRows(f.options);await initializeCheckInRows({...f.options,input:{apply:true,confirmation:true,expectedPlanVersion:next.planVersion}});}
+  else assert.equal(current.status,'intent');
+ }
 });
