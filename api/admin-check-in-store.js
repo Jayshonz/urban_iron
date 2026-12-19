@@ -42,6 +42,8 @@ function columns(values) {
     portal: index(headers, 'portal check-in', 'portal check in'),
     effective: index(headers, 'checked in', 'checked-in'),
     sourceRow: index(headers, 'source row'),
+    emergencyName: index(headers, 'emergency contact name'),
+    emergencyPhone: index(headers, 'emergency contact number', 'emergency contact phone', 'emergency contact phone number'),
   };
 }
 
@@ -166,7 +168,8 @@ export function parseCheckInRoster(race, sources, identityMappings = []) {
     const email = norm(cell(row, rawColumns.email));
     // Formula-filled empty rows render as empty strings. A nonempty malformed row is still eligible and visible for review.
     if (!row.some((value) => text(value))) return [];
-    const person = { ...names, email, rawRow: offset + 2, timestamp: cell(row, rawColumns.timestamp), shirtSize: cell(row, rawColumns.shirtSize) };
+    const person = { ...names, email, rawRow: offset + 2, timestamp: cell(row, rawColumns.timestamp), shirtSize: cell(row, rawColumns.shirtSize),
+      emergencyContact: { name: cell(row, rawColumns.emergencyName), phone: cell(row, rawColumns.emergencyPhone) } };
     return [{ ...person, registrationFingerprint: registrationFingerprint(person) }];
   });
   const assigned = sources.assignments.slice(1).map((row, offset) => ({
@@ -174,6 +177,8 @@ export function parseCheckInRoster(race, sources, identityMappings = []) {
     bib: cell(row, assignmentColumns.bib), heatNumber: cell(row, assignmentColumns.heatNumber),
     heatName: cell(row, assignmentColumns.heatName), start: cell(row, assignmentColumns.start),
     division: cell(row, assignmentColumns.division), shirtSize: cell(row, assignmentColumns.shirtSize), assignmentRow: offset + 2,
+    emergencyContact: assignmentColumns.emergencyName >= 0 && assignmentColumns.emergencyPhone >= 0
+      ? { name: cell(row, assignmentColumns.emergencyName), phone: cell(row, assignmentColumns.emergencyPhone) } : undefined,
     sourceRow: Number(cell(row, assignmentColumns.sourceRow)), timestamp: cell(row, assignmentColumns.timestamp),
   })).filter((person) => person.first || person.email || person.bib);
   const duplicateEmails = duplicateValues(rawPeople, 'email');
@@ -210,7 +215,8 @@ export function parseCheckInRoster(race, sources, identityMappings = []) {
       if (!individuallyMapped) issues.push('Registration and heat assignment names disagree');
       else if (reviewed.identityConfirmed !== true) issues.push('Guest identity is unconfirmed; confirm individual name at check-in');
     }
-    const person = { ...raw, ...assignedPerson };
+    const person = { ...raw, ...assignedPerson, emergencyContact: assignedPerson?.emergencyContact || raw.emergencyContact,
+      registrationEmergencyContact: raw.emergencyContact };
     if (reviewed && reviewed.identityConfirmed !== true) {
       // Preserve the registered placeholder rather than presenting an unverified assigned name as confirmed.
       person.first = raw.first; person.last = raw.last;
@@ -323,10 +329,11 @@ async function buildStateFromSources({ race, runtime, now, sources }) {
       : 'Registration or assignment changed; refresh this athlete’s keyed row before check-in.');
     const display = person.checkedIn && person.projected ? { ...person, ...person.projected, ...storedDetails } : person;
     const waiverStatus = ['signed', 'required'].includes(waiver?.status) ? waiver.status : 'unknown';
+    const emergencyContactMissing = !validEmergencyContact(person.emergencyContact);
     const version = hash([race.id, person.participantKey, identity(person), person.heatNumber, person.division,
       person.projected ? identity(person.projected) : null, storedDetails,
-      person.manual, person.portal, person.checkedIn, waiverStatus, waiver?.updatedAt || '', audit?.operationId || '']);
-    return { ...display, startTime: display.start || '', waiverStatus, version, issues,
+      person.manual, person.portal, person.checkedIn, waiverStatus, waiver?.updatedAt || '', audit?.operationId || '', person.emergencyContact, person.registrationEmergencyContact]);
+    return { ...display, startTime: display.start || '', waiverStatus, version, issues, emergencyContactMissing,
       checkedInAt: person.checkedIn && person.portal && !person.manual && audit?.checkedIn
         && audit?.fingerprint === fingerprint(person.projected) ? audit.checkedInAt : null,
       source: person.checkedIn ? (person.manual ? 'manual sheet' : audit?.source || 'legacy / time unavailable') : null,
@@ -344,9 +351,10 @@ async function buildStateFromSources({ race, runtime, now, sources }) {
   });
   const checkedIn = participants.filter((person) => person.checkedIn).length;
   const missingWaivers = participants.filter((person) => person.waiverStatus !== 'signed').length;
+  const missingEmergencyContacts = participants.filter((person) => person.emergencyContactMissing).length;
   const state = {
     raceId: race.id, raceName: race.name, checkInOpen: Boolean(race.checkInEnabled), heatsReleased: Boolean(race.heatsReleased),
-    participants, summary: { total: participants.length, checkedIn, remaining: participants.length - checkedIn, missingWaivers,
+    participants, summary: { total: participants.length, checkedIn, remaining: participants.length - checkedIn, missingWaivers, missingEmergencyContacts,
       percent: participants.length ? Math.round(checkedIn / participants.length * 100) : 0 },
     warnings, writeReady: Boolean(runtime && checkInWritesEnabled() && sourceProtectionConfigured && staffCheckInRace(race.id) && !integrity.issues.length),
     lastSync: nowDate(now).toISOString(), snapshotVersion: hash(participants.map((person) => [person.participantKey, person.version])),
@@ -373,7 +381,7 @@ export async function loadAdminCheckIn(options) {
 export function publicCheckInState(state) {
   const clean = (person) => {
     const { email, manual, portal, sheetRow, projected, invalidKey, rawRow, assignmentRow, hasIdentity,
-      registrationFingerprint, assignmentSignature, timestamp, sourceRow, registrationTimestamp, assignmentTimestamp, ...safe } = person;
+      registrationFingerprint, assignmentSignature, timestamp, sourceRow, registrationTimestamp, assignmentTimestamp, registrationEmergencyContact, ...safe } = person;
     return safe;
   };
   return { ...state, participants: state.participants.map(clean), ...(state.participant ? { participant: clean(state.participant) } : {}) };
@@ -389,11 +397,57 @@ function operationInput(input, kind) {
   if (!input.participantKey || !input.expectedVersion) fail(400, 'INVALID_OPERATION', 'Choose an athlete and refresh their current version.');
   if (kind === 'check-in' && typeof input.desiredCheckedIn !== 'boolean') fail(400, 'INVALID_OPERATION', 'Provide the desired check-in state.');
   if (kind === 'waiver' && !['signed', 'required'].includes(input.desiredWaiverStatus)) fail(400, 'INVALID_OPERATION', 'Choose signed or required waiver status.');
-  if ((kind === 'waiver' || input.desiredCheckedIn === false) && input.confirmation !== true) fail(400, 'CONFIRMATION_REQUIRED', 'Confirm this athlete’s change explicitly.');
+  if ((kind === 'waiver' || kind === 'emergency-contact' || input.desiredCheckedIn === false) && input.confirmation !== true) fail(400, 'CONFIRMATION_REQUIRED', 'Confirm this athlete’s change explicitly.');
 }
 
 function operationSignature(raceId, kind, input) {
-  return hash([raceId, kind, input.participantKey, kind === 'waiver' ? input.desiredWaiverStatus : input.desiredCheckedIn]);
+  return hash([raceId, kind, input.participantKey, kind === 'emergency-contact' ? cleanEmergencyContact(input.emergencyContact) : kind === 'waiver' ? input.desiredWaiverStatus : input.desiredCheckedIn]);
+}
+
+function cleanEmergencyContact(value) { return { name: text(value?.name), phone: text(value?.phone) }; }
+function validEmergencyContact(value) {
+  const { name, phone } = cleanEmergencyContact(value);
+  const digits = phone.replace(/\D/g, '');
+  return Boolean(name && name.length <= 120 && !/^(n\/?a|none|unknown|not provided|-+)$/i.test(name)
+    && !/[\u0000-\u001f\u007f]/.test(name) && phone.length <= 40 && /^[+\d() .-]+$/.test(phone)
+    && digits.length >= 7 && digits.length <= 15);
+}
+
+async function emergencyContactRequests({ sheets, race, sources, person, contact }) {
+  const c = columns(sources.raw);
+  if (c.emergencyName < 0 || c.emergencyPhone < 0) fail(503, 'CONTACT_SCHEMA', 'Emergency contact columns are missing from the registration worksheet.');
+  const sheetId = sources.tabs.find((tab) => tab.properties.title === race.rawTab)?.properties.sheetId;
+  if (sheetId == null || !person.rawRow || !person.identityConfirmed || person.invalidKey) fail(409, 'IDENTITY_REQUIRED', 'Confirm this athlete’s individual identity before saving a contact.');
+  const assignment = columns(sources.assignments);
+  const targets = [[sheetId, race.rawTab, person.rawRow, c.emergencyName, contact.name, false], [sheetId, race.rawTab, person.rawRow, c.emergencyPhone, contact.phone, false]];
+  if (person.assignmentRow) {
+    const assignmentId = sources.tabs.find((tab) => tab.properties.title === race.heatAssignmentTab)?.properties.sheetId;
+    if (assignment.emergencyName < 0 || assignment.emergencyPhone < 0 || assignmentId == null) fail(503, 'CONTACT_SCHEMA', 'Emergency contact columns are missing from Heat Assignments.');
+    targets.push([assignmentId, race.heatAssignmentTab, person.assignmentRow, assignment.emergencyName, contact.name, true], [assignmentId, race.heatAssignmentTab, person.assignmentRow, assignment.emergencyPhone, contact.phone, true]);
+  }
+  const letter = (column) => { let result = ''; for (let n = column + 1; n > 0; n = Math.floor((n - 1) / 26)) result = String.fromCharCode(65 + (n - 1) % 26) + result; return result; };
+  const metadata = (await sheets.spreadsheets.get({ spreadsheetId: race.raceSheetId,
+    ranges: targets.map(([, title, row, column]) => `${quote(title)}!${letter(column)}${row}`), includeGridData: true,
+    fields: 'sheets(properties(sheetId),data(startRow,startColumn,rowData(values(userEnteredValue,dataValidation))))',
+  }, { timeout: 10000 })).data;
+  const requests = targets.flatMap(([targetId, , row, columnIndex, value, preserveFormula]) => {
+    const tab = metadata.sheets?.find((entry) => entry.properties.sheetId === targetId);
+    if (!tab) fail(409, 'CONTACT_SOURCE_CHANGED', 'The contact source changed. Refresh and review again.');
+    const existing = tab.data?.map((grid) => {
+      const r = row - 1 - (grid.startRow || 0), c = columnIndex - (grid.startColumn || 0);
+      return r >= 0 && c >= 0 ? grid.rowData?.[r]?.values?.[c] : undefined;
+    }).find(Boolean);
+    if (existing?.userEnteredValue?.formulaValue) {
+      if (preserveFormula) return [];
+      fail(409, 'CONTACT_FORMULA', 'The registration contact cell contains a formula. Review the source before editing.');
+    }
+    if (existing?.dataValidation) fail(409, 'CONTACT_VALIDATION', 'The source contact cell has validation. Review the worksheet before editing.');
+    return [{ updateCells: { start: { sheetId: targetId, rowIndex: row - 1, columnIndex },
+      rows: [{ values: [{ userEnteredValue: { stringValue: value } }] }], fields: 'userEnteredValue' } }];
+  });
+  // Explicit string cells preserve + prefixes and leading zeros without executing formulas.
+  // Preserve assignment formulas; synchronize blank/manually entered assignment contact cells too.
+  return requests;
 }
 
 async function finishResult(options, participantKey, extra = {}, verifiedSources) {
@@ -409,6 +463,11 @@ export async function mutateAdminCheckIn(options) {
 
 export async function mutateAdminCheckInWaiver(options) {
   return mutateState(options, 'waiver');
+}
+
+export async function saveAdminEmergencyContact(options) {
+  if (typeof options.input?.emergencyContact?.name !== 'string' || typeof options.input?.emergencyContact?.phone !== 'string' || !validEmergencyContact(options.input?.emergencyContact)) fail(400, 'INVALID_CONTACT', 'Enter an emergency contact name and a phone number with 7–15 digits, including the country code when needed.');
+  return mutateState(options, 'emergency-contact');
 }
 
 async function mutateState({ sheets, race, runtime, input, now }, kind) {
@@ -427,8 +486,9 @@ async function mutateState({ sheets, race, runtime, input, now }, kind) {
   const person = loaded.state.participants.find((candidate) => candidate.participantKey === input.participantKey);
   if (!person) fail(404, 'ATHLETE_NOT_FOUND', 'Athlete does not belong to this race.');
   if (previousOperation?.status === 'complete') return finishResult(options, person.participantKey, { idempotent: true });
-  const desired = kind === 'waiver' ? input.desiredWaiverStatus : input.desiredCheckedIn;
-  const current = kind === 'waiver' ? person.waiverStatus : person.checkedIn;
+  const contactHash = (person) => hash([cleanEmergencyContact(person.emergencyContact), cleanEmergencyContact(person.registrationEmergencyContact)]);
+  const desired = kind === 'emergency-contact' ? hash([cleanEmergencyContact(input.emergencyContact), cleanEmergencyContact(input.emergencyContact)]) : kind === 'waiver' ? input.desiredWaiverStatus : input.desiredCheckedIn;
+  const current = kind === 'emergency-contact' ? contactHash(person) : kind === 'waiver' ? person.waiverStatus : person.checkedIn;
   if (previousOperation?.status === 'intent') {
     // A crash may occur after Sheets accepts the request, before the coordinator stores completion.
     if (current === desired) {
@@ -442,12 +502,17 @@ async function mutateState({ sheets, race, runtime, input, now }, kind) {
   if (current === desired) return finishResult(options, person.participantKey, { idempotent: true });
   if (kind === 'check-in' && desired && person.waiverStatus !== 'signed') fail(409, 'WAIVER_REQUIRED', 'Confirm physical waiver receipt before check-in.');
   if (kind === 'check-in' && desired && person.issues.length) fail(409, 'ATHLETE_INVALID', person.issues.join(' '));
+  if (kind === 'check-in' && desired && person.emergencyContactMissing) fail(409, 'EMERGENCY_CONTACT_REQUIRED', 'Save an emergency contact name and phone number before check-in. Ask the athlete to write the contact on the back of their bib.');
   if (kind === 'waiver' && desired === 'required' && person.checkedIn) fail(409, 'UNDO_REQUIRED', 'Reverse check-in before marking a waiver required.');
+  const contactRequests = kind === 'emergency-contact'
+    ? await emergencyContactRequests({ sheets, race, sources: loaded.sources, person, contact: cleanEmergencyContact(input.emergencyContact) }) : null;
   const timestamp = nowDate(now).toISOString();
   const intent = { signature, raceId: race.id, participantKey: person.participantKey, kind,
     previous: current, desired, status: 'intent', createdAt: timestamp, source: 'shared admin', operationId: input.operationId };
   await runtime.set('operations', input.operationId, intent);
-  if (kind === 'waiver') {
+  if (kind === 'emergency-contact') {
+    await sheets.spreadsheets.batchUpdate({ spreadsheetId: race.raceSheetId, requestBody: { requests: contactRequests } }, { timeout: 10000 });
+  } else if (kind === 'waiver') {
     await runtime.set('waivers', person.participantKey, { status: desired, updatedAt: timestamp,
       source: desired === 'signed' ? 'physical receipt confirmed by staff' : 'staff marked required', operationId: input.operationId });
   } else {
@@ -463,7 +528,7 @@ async function mutateState({ sheets, race, runtime, input, now }, kind) {
   }
   const verified = await buildState(options);
   const actual = verified.state.participants.find((candidate) => candidate.participantKey === person.participantKey);
-  if (!verified.state.writeReady || !actual || (kind === 'waiver' ? actual.waiverStatus : actual.checkedIn) !== desired) {
+  if (!verified.state.writeReady || !actual || (kind === 'emergency-contact' ? contactHash(actual) : kind === 'waiver' ? actual.waiverStatus : actual.checkedIn) !== desired) {
     fail(409, 'READBACK_FAILED', 'The write outcome could not be verified. Refresh and reconcile before retrying.');
   }
   if (kind === 'check-in') {

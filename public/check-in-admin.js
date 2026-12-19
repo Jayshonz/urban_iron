@@ -11,7 +11,7 @@
   };
   const filtered = (participants, query, filter, sort) => participants.filter((p) => {
     const haystack = normalize(`${nameOf(p)} ${p.bib || ''}`);
-    return haystack.includes(normalize(query)) && (filter === 'all' || filter === 'pending' && !p.checkedIn || filter === 'done' && p.checkedIn || filter === 'waiver' && !signed(p));
+    return haystack.includes(normalize(query)) && (filter === 'all' || filter === 'pending' && !p.checkedIn || filter === 'done' && p.checkedIn || filter === 'waiver' && !signed(p) || filter === 'contact' && p.emergencyContactMissing);
   }).sort((a, b) => (sort === 'name' ? nameOf(a).localeCompare(nameOf(b)) : sort === 'heat' ? numeric(a.heatNumber, b.heatNumber) || numeric(a.bib, b.bib) : numeric(a.bib, b.bib)) || nameOf(a).localeCompare(nameOf(b)));
   const dateTime = (value) => value ? new Date(value).toLocaleString('en-US', { timeZone: 'America/New_York', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' }) : '';
   window.createCheckInAdmin = ({ request: sendRequest, raceAdminApi, showLogin }) => {
@@ -91,6 +91,7 @@
     }
     function confirmation(person) {
       if (pending?.key !== person.participantKey) return '';
+      if (pending.action === 'emergency-contact') return `<div class="ci-confirm" role="group" aria-label="Emergency contact for ${escape(nameOf(person))}"><h4>Emergency contact</h4><p>${escape(nameOf(person))} · Bib ${escape(person.bib || 'Not assigned')}</p><p class="ci-muted">Ask the athlete to write the contact’s name and phone number on the back of their bib.</p><label>Contact name<input type="text" data-ci-contact="name" value="${escape(pending.contact.name)}" required maxlength="120" autocomplete="off"></label><label>Contact phone number<input type="tel" inputmode="tel" data-ci-contact="phone" value="${escape(pending.contact.phone)}" required maxlength="40" autocomplete="off"></label><div class="ci-actions"><button class="ci-button ci-ghost" data-ci-action="cancel" data-person="${escape(person.participantKey)}" type="button">Cancel</button><button class="ci-button" data-ci-action="confirm" data-person="${escape(person.participantKey)}" type="button" ${!canWrite() || busyKey ? 'disabled' : ''}>Save emergency contact</button></div></div>`;
       const title = pending.action === 'refresh-details' ? 'Refresh registration details from the race workbook?' : pending.action === 'undo' ? 'Are you sure you want to remove check-in status?' : pending.action === 'waiver-signed' ? 'Confirm physical waiver received' : 'Mark waiver as required?';
       return `<div class="ci-confirm" role="group" aria-label="${escape(title)}"><h4>${escape(title)}</h4><p>${escape(nameOf(person))} · Bib ${escape(person.bib || 'Not assigned')}</p>${pending.action === 'refresh-details' ? registrationChanges(person) : ''}${pending.action === 'waiver-signed' ? '<p class="ci-muted">Record receipt only after collecting their signed physical waiver.</p>' : ''}<div class="ci-actions"><button class="ci-button ci-ghost" data-ci-action="cancel" data-person="${escape(person.participantKey)}" type="button">Cancel</button><button class="ci-button" data-ci-action="confirm" data-person="${escape(person.participantKey)}" type="button" ${!canWrite() || busyKey ? 'disabled' : ''}>${pending.action === 'undo' ? 'Remove check-in' : 'Confirm'}</button></div></div>`;
     }
@@ -119,8 +120,9 @@
       const disabled = !canWrite() || Boolean(busyKey);
       const waiver = `<button type="button" class="ci-button ${signed(person) ? 'ci-signed' : 'ci-danger'}" data-ci-action="${signed(person) ? 'waiver-required' : 'waiver-signed'}" data-person="${key}" ${disabled || person.checkedIn ? 'disabled' : ''} aria-label="${signed(person) ? 'Signed waiver. Mark waiver required' : 'Waiver required. Confirm physical waiver received'} for ${escape(nameOf(person))}">${signed(person) ? '✓ Signed' : person.waiverStatus === 'unknown' ? 'Unverified' : 'Required'}</button>`;
       const blockingIssue = (person.issues || []).length > 0;
-      const action = `<button type="button" class="ci-button ${person.checkedIn ? 'ci-done' : ''}" data-ci-action="${person.checkedIn ? 'undo' : 'check'}" data-person="${key}" ${disabled || !roster?.checkInOpen || !person.checkedIn && (!signed(person) || blockingIssue) ? 'disabled' : ''} aria-label="${person.checkedIn ? 'Checked in. Remove check-in status' : 'Check in'} for ${escape(nameOf(person))}, bib ${escape(person.bib || 'not assigned')}">${busyKey === person.participantKey ? 'Saving…' : person.checkedIn ? '✓ Done' : 'Check in'}</button>${person.checkedIn ? `<span class="ci-check-detail">${escape(dateTime(person.checkedInAt) || 'Checked in (time unavailable)')}${person.source ? ` · ${escape(person.source)}` : ''}</span>` : ''}`;
-      return { waiver, action };
+      const action = `<button type="button" class="ci-button ${person.checkedIn ? 'ci-done' : ''}" data-ci-action="${person.checkedIn ? 'undo' : 'check'}" data-person="${key}" ${disabled || !roster?.checkInOpen || !person.checkedIn && (!signed(person) || blockingIssue || person.emergencyContactMissing) ? 'disabled' : ''} aria-label="${person.checkedIn ? 'Checked in. Remove check-in status' : 'Check in'} for ${escape(nameOf(person))}, bib ${escape(person.bib || 'not assigned')}">${busyKey === person.participantKey ? 'Saving…' : person.checkedIn ? '✓ Done' : 'Check in'}</button>${person.checkedIn ? `<span class="ci-check-detail">${escape(dateTime(person.checkedInAt) || 'Checked in (time unavailable)')}${person.source ? ` · ${escape(person.source)}` : ''}</span>` : ''}`;
+      const contact = `<button type="button" class="ci-button ci-contact ${person.emergencyContactMissing ? 'ci-danger' : 'ci-signed'}" data-ci-action="emergency-contact" data-person="${key}" ${disabled ? 'disabled' : ''} aria-label="${person.emergencyContactMissing ? 'Emergency contact required' : 'Review emergency contact'} for ${escape(nameOf(person))}">${person.emergencyContactMissing ? 'Contact required' : '✓ Contact'}</button>${person.emergencyContact?.name ? `<small class="ci-contact-details">${escape(person.emergencyContact.name)}</small>` : ''}${person.emergencyContact?.phone ? `<small class="ci-contact-details">${escape(person.emergencyContact.phone)}</small>` : ''}`;
+      return { waiver, action, contact };
     }
     function renderRoster() {
       status(); setupButtonState();
@@ -129,7 +131,7 @@
       $('ciSourceWarningsTitle').textContent = `${warnings.length} detailed source check(s)`;
       $('ciSourceWarningsList').innerHTML = `<ul>${warnings.map((warning) => `<li>${escape(warning)}</li>`).join('')}</ul>`;
       const summary = roster?.summary;
-      const metrics = [['Total registered', summary?.total, ''], ['Checked in', summary?.checkedIn, 'ci-green'], ['Remaining', summary?.remaining, ''], ['Missing waivers', summary?.missingWaivers, 'ci-red']];
+      const metrics = [['Total registered', summary?.total, ''], ['Checked in', summary?.checkedIn, 'ci-green'], ['Remaining', summary?.remaining, ''], ['Missing waivers', summary?.missingWaivers, 'ci-red'], ['Missing contacts', summary?.missingEmergencyContacts, 'ci-red']];
       $('ciMetrics').innerHTML = metrics.map(([label, value, tone]) => `<div class="ci-metric"><span>${label}</span><strong class="${tone}">${value ?? '—'}</strong></div>`).join('');
       const percent = summary?.total ? Math.round(100 * summary.checkedIn / summary.total) : 0;
       $('ciProgressFill').style.width = `${percent}%`;
@@ -138,12 +140,12 @@
       const visible = filtered(rows(), $('ciSearch').value, $('ciFilter').value, $('ciSort').value);
       preserveFocus(() => {
         $('ciRows').innerHTML = visible.map((person) => {
-          const { waiver, action } = buttons(person);
-          return `<tr><td><strong>${escape(nameOf(person))}</strong><small>${escape(person.division || 'Division not provided')}</small>${displayedIssues(person).map((issue) => `<small class="ci-row-issues">${escape(issue)}</small>`).join('')}${refreshButton(person)}</td><td class="ci-bib">${escape(person.bib || 'Not assigned')}</td><td>${escape(person.heatName || (person.heatNumber ? `Heat ${person.heatNumber}` : 'Not assigned'))}<small>${escape(person.start || person.startTime || 'Start not assigned')}</small></td><td>${escape(person.shirtSize || 'Not provided')}</td><td>${waiver}</td><td>${action}</td></tr>${pending?.key === person.participantKey ? `<tr><td colspan="6">${confirmation(person)}</td></tr>` : ''}`;
-        }).join('') || `<tr><td colspan="6" class="ci-empty">${roster ? 'No matching athletes.' : 'Loading athletes…'}</td></tr>`;
+          const { waiver, action, contact } = buttons(person);
+          return `<tr><td><strong>${escape(nameOf(person))}</strong><small>${escape(person.division || 'Division not provided')}</small>${displayedIssues(person).map((issue) => `<small class="ci-row-issues">${escape(issue)}</small>`).join('')}${refreshButton(person)}${person.emergencyContactMissing ? '<small class="ci-row-issues">Emergency contact needed before check-in. Collect the name and phone; write them on the back of the bib.</small>' : ''}</td><td class="ci-bib">${escape(person.bib || 'Not assigned')}</td><td>${escape(person.heatName || (person.heatNumber ? `Heat ${person.heatNumber}` : 'Not assigned'))}<small>${escape(person.start || person.startTime || 'Start not assigned')}</small></td><td>${escape(person.shirtSize || 'Not provided')}</td><td>${waiver}</td><td>${contact}</td><td>${action}</td></tr>${pending?.key === person.participantKey ? `<tr><td colspan="7">${confirmation(person)}</td></tr>` : ''}`;
+        }).join('') || `<tr><td colspan="7" class="ci-empty">${roster ? 'No matching athletes.' : 'Loading athletes…'}</td></tr>`;
         $('ciMobileCards').innerHTML = visible.map((person) => {
-          const { waiver, action } = buttons(person);
-          return `<article class="ci-mobile-card"><div class="ci-mobile-head"><div><strong>${escape(nameOf(person))}</strong><small>${escape(person.division || 'Division not provided')}</small></div><strong>Bib ${escape(person.bib || '—')}</strong></div><div class="ci-mobile-detail"><span>${escape(person.heatName || (person.heatNumber ? `Heat ${person.heatNumber}` : 'Heat not assigned'))} · ${escape(person.start || person.startTime || 'Start not assigned')}</span><span>Shirt ${escape(person.shirtSize || 'Not provided')}</span></div>${displayedIssues(person).map((issue) => `<small class="ci-row-issues">${escape(issue)}</small>`).join('')}${refreshButton(person)}<div class="ci-mobile-foot">${waiver}<div>${action}</div></div>${confirmation(person)}</article>`;
+          const { waiver, action, contact } = buttons(person);
+          return `<article class="ci-mobile-card"><div class="ci-mobile-head"><div><strong>${escape(nameOf(person))}</strong><small>${escape(person.division || 'Division not provided')}</small></div><strong>Bib ${escape(person.bib || '—')}</strong></div><div class="ci-mobile-detail"><span>${escape(person.heatName || (person.heatNumber ? `Heat ${person.heatNumber}` : 'Heat not assigned'))} · ${escape(person.start || person.startTime || 'Start not assigned')}</span><span>Shirt ${escape(person.shirtSize || 'Not provided')}</span></div>${displayedIssues(person).map((issue) => `<small class="ci-row-issues">${escape(issue)}</small>`).join('')}${refreshButton(person)}${person.emergencyContactMissing ? '<small class="ci-row-issues">Emergency contact needed before check-in. Collect the name and phone; write them on the back of the bib.</small>' : ''}<div class="ci-mobile-foot"><div>${waiver}${contact}</div><div>${action}</div></div>${confirmation(person)}</article>`;
         }).join('') || `<p class="ci-empty">${roster ? 'No matching athletes.' : 'Loading athletes…'}</p>`;
       });
       $('ciFoot').textContent = roster ? `Showing ${visible.length} of ${rows().length} athletes` : '';
@@ -177,22 +179,23 @@
       if (!canWrite() || busyKey) return;
       const id = race.id, generation = epoch;
       const expectedVersion = pending?.key === person.participantKey ? pending.version : person.version;
+      const contact = pending?.contact ? { ...pending.contact } : null;
       rosterRevision += 1; busyKey = person.participantKey; renderRoster();
       message(action === 'check' ? `Saving check-in for ${nameOf(person)}…` : 'Saving change…');
       try {
         const waiver = action.startsWith('waiver-');
-        const data = await request(raceAdminApi(waiver ? 'admin-check-in-waiver' : 'admin-check-in'), { method: 'PATCH', body: JSON.stringify({ raceId: id, participantKey: person.participantKey, expectedVersion, operationId: operation(), ...(action === 'refresh-details' ? { action, confirmation: true } : waiver ? { desiredWaiverStatus: action === 'waiver-signed' ? 'signed' : 'required', confirmation: true } : { desiredCheckedIn: action === 'check', confirmation: action === 'undo' }) }) });
+        const data = await request(raceAdminApi(waiver ? 'admin-check-in-waiver' : 'admin-check-in'), { method: 'PATCH', body: JSON.stringify({ raceId: id, participantKey: person.participantKey, expectedVersion, operationId: operation(), ...(action === 'emergency-contact' ? { action: 'save-emergency-contact', emergencyContact: contact, confirmation: true } : action === 'refresh-details' ? { action, confirmation: true } : waiver ? { desiredWaiverStatus: action === 'waiver-signed' ? 'signed' : 'required', confirmation: true } : { desiredCheckedIn: action === 'check', confirmation: action === 'undo' }) }) });
         if (!current(id, generation)) return;
         if (data.raceId !== id) throw new Error('Race mismatch. Reload check-in before continuing.');
         pending = null; if (setupReview && roster?.snapshotVersion && data.snapshotVersion !== roster.snapshotVersion) clearSetupReview('Race data changed. Review the current setup again before applying.');
         roster = data; stale = false; rosterFailures = 0; rosterRetryAt = 0;
-        message(action === 'refresh-details' ? `Registration details refreshed for ${nameOf(person)}.` : action === 'check' ? `${nameOf(person)} checked in.` : action === 'undo' ? `Check-in removed for ${nameOf(person)}. Their registration details are unlocked.` : `Waiver status saved for ${nameOf(person)}.`);
+        message(action === 'emergency-contact' ? `Emergency contact saved for ${nameOf(person)}. Ask them to write it on the back of their bib.` : action === 'refresh-details' ? `Registration details refreshed for ${nameOf(person)}.` : action === 'check' ? `${nameOf(person)} checked in.` : action === 'undo' ? `Check-in removed for ${nameOf(person)}. Their registration details are unlocked.` : `Waiver status saved for ${nameOf(person)}.`);
       } catch (error) {
         if (!current(id, generation)) return;
         pending = null; stale = true; fail(error);
         if (error.status === 409) message('This athlete changed on another device. Refreshing; review their status and try again.', true);
       } finally {
-        if (current(id, generation)) { busyKey = ''; renderRoster(); if (stale) await loadRoster(); if (document.activeElement === document.body) focusPerson(person.participantKey, person.checkedIn && action === 'undo' ? 'check' : action === 'check' ? 'undo' : action === 'waiver-signed' || action === 'refresh-details' ? 'check' : 'waiver-signed'); }
+        if (current(id, generation)) { busyKey = ''; renderRoster(); if (stale) await loadRoster(); if (document.activeElement === document.body) focusPerson(person.participantKey, action === 'emergency-contact' ? 'emergency-contact' : person.checkedIn && action === 'undo' ? 'check' : action === 'check' ? 'undo' : action === 'waiver-signed' || action === 'refresh-details' ? 'check' : 'waiver-signed'); }
       }
     }
     function rowAction(event) {
@@ -202,13 +205,23 @@
       if (!person) return;
       const action = button.dataset.ciAction;
       if (action === 'cancel') { const original = pending?.action; pending = null; renderRoster(); focusPerson(person.participantKey, original); return; }
-      if (action === 'confirm') { if (pending) mutate(person, pending.action); return; }
+      if (action === 'confirm') {
+        if (pending?.action === 'emergency-contact') {
+          const form = button.closest('.ci-confirm');
+          const inputs = Array.from(form.querySelectorAll('[data-ci-contact]'));
+          if (inputs.some(input => !input.reportValidity())) return;
+          const phone = form.querySelector('[data-ci-contact="phone"]');
+          const digits = phone.value.replace(/\D/g, '');
+          if (digits.length < 7 || digits.length > 15 || !/^[+\d() .-]+$/.test(phone.value.trim())) { phone.setCustomValidity('Enter a phone number with 7–15 digits, including the country code when needed.'); phone.reportValidity(); return; }
+        }
+        if (pending) mutate(person, pending.action); return;
+      }
       if (action === 'check') { mutate(person, action); return; }
-      pending = { key: person.participantKey, action, version: person.version };
+      pending = { key: person.participantKey, action, version: person.version, ...(action === 'emergency-contact' ? { contact: { name: person.emergencyContact?.name || '', phone: person.emergencyContact?.phone || '' } } : {}) };
       const mobile = button.closest('.ci-mobile-cards') != null;
       renderRoster();
       const container = mobile ? $('ciMobileCards') : $('ciRows');
-      container.querySelector('[data-ci-action="confirm"]')?.focus({ preventScroll: true });
+      container.querySelector(action === 'emergency-contact' ? '[data-ci-contact="name"]' : '[data-ci-action="confirm"]')?.focus({ preventScroll: true });
     }
     function renderAthleteOptions() {
       const selected = $('ciEmailAthlete').value;
@@ -451,6 +464,8 @@
     });
     ['ciSearch', 'ciFilter', 'ciSort'].forEach((id) => $(id).addEventListener(id === 'ciSearch' ? 'input' : 'change', renderRoster));
     $('ciRows').onclick = rowAction; $('ciMobileCards').onclick = rowAction;
+    const contactInput = event => { const field = event.target.dataset.ciContact; if (pending?.action === 'emergency-contact' && ['name', 'phone'].includes(field)) { pending.contact[field] = event.target.value; event.target.setCustomValidity(''); } };
+    $('ciRows').oninput = contactInput; $('ciMobileCards').oninput = contactInput;
     $('ciRetry').onclick = () => refreshCurrentView(true);
     $('ciEmailSearch').oninput = renderAthleteOptions;
     $('ciEmailAthlete').onchange = () => { ++previewSequence; $('ciPreviewFrame').hidden = true; $('ciPreviewFrame').srcdoc = ''; $('ciPreviewEmpty').hidden = false; $('ciPreviewSubject').textContent = ''; $('ciEmailConfirmation').hidden = true; emailButtonState(); };
@@ -461,7 +476,7 @@
     const campaignClick = (event) => { const button = event.target.closest('[data-email-action]'); if (button && !button.disabled) askEmailAction(button.dataset.emailAction, button.dataset.campaign, button.dataset.participant); };
     $('ciCampaigns').onclick = campaignClick; $('ciEmailLog').onclick = campaignClick;
     function backgroundRefreshAllowed() {
-      if (setupBusy || busyKey || emailBusy || emailLoading) return false;
+      if (setupBusy || busyKey || emailBusy || emailLoading || pending?.action === 'emergency-contact') return false;
       if (setupReview && Date.now() - setupReview.reviewedAt > SETUP_REVIEW_MAX_AGE_MS) {
         clearSetupReview('Setup review expired. Run a fresh review before applying.');
         setupButtonState();

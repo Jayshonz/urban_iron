@@ -3,7 +3,7 @@ import test from 'node:test';
 import {
   importCheckInWaivers, initializeCheckInRows, loadAdminCheckIn, mutateAdminCheckIn,
   mutateAdminCheckInWaiver, publicCheckInState, reconcileCheckInIdentity, refreshCheckInDetails,
-  readCheckInSources,
+  readCheckInSources, saveAdminEmergencyContact,
 } from '../api/admin-check-in-store.js';
 
 const race = { id: 'miami-2026-12-20', name: 'Synthetic Miami fixture', raceSheetId: 'fixture',
@@ -13,8 +13,8 @@ const headers = ['Manual Check-in', 'First Name', 'Last Name', 'Bib Number', 'He
 
 function fixture({ manual = false, portal = false, rawExtra = [], initialized = true, readbackFailure = false, identityFormula = false } = {}) {
   const tables = {
-    Raw: [['Name', 'Email Address', 'Timestamp', 'Shirt Size', 'Status?', 'Price'],
-      ['Sample Runner', 'runner@example.test', '2026-01-01', 'M', 'Refunded', 0], ...rawExtra],
+    Raw: [['Name', 'Email Address', 'Timestamp', 'Shirt Size', 'Status?', 'Price', 'Emergency Contact Name', 'Emergency Contact Number'],
+      ['Sample Runner', 'runner@example.test', '2026-01-01', 'M', 'Refunded', 0, 'Fixture Contact', '+1 202-555-0199'], ...rawExtra.map(row => Array.from({length:8},(_,i)=>i<6?row[i]??'':row[i]??(i===6?'Fixture Contact':'+1 202-555-0199')))],
     Assignments: [['Heat', 'Start Time', 'Heat Name', 'Bib Number', 'Division', 'First Name', 'Last Name', 'Email', 'Shirt Size'],
       ['1', '7:00 AM', 'Open', '001', 'Open Female', 'Sample', 'Runner', 'runner@example.test', 'M']],
     'Check-in Morning': [headers,
@@ -34,11 +34,23 @@ function fixture({ manual = false, portal = false, rawExtra = [], initialized = 
   const tabs = () => Object.keys(tables).map((title) => ({ properties: { title, sheetId: assignedSheetIds.get(title), gridProperties: { rowCount: 1000, columnCount: 52 } },
     protectedRanges: protections.filter((range) => range.range.sheetId === assignedSheetIds.get(title)) }));
   const sheets = { spreadsheets: {
-    async get() { metadataReads += 1; return { data: { sheets: tabs() } }; },
+    async get(params = {}) {
+      metadataReads += 1;
+      if (params.includeGridData) return { data: { sheets: tabs().map(tab => ({...tab,data:(params.ranges || []).flatMap(range => {
+        const match=/^'([^']+)'!([A-Z]+)(\d+)$/.exec(range); if (!match || match[1] !== tab.properties.title) return [];
+        const column=[...match[2]].reduce((n,c)=>n*26+c.charCodeAt(0)-64,0)-1, row=Number(match[3])-1, value=tables[match[1]][row]?.[column];
+        return [{startRow:row,startColumn:column,rowData:[{values:[{userEnteredValue:String(value||'').startsWith('=')?{formulaValue:value}:{stringValue:value||''}}]}]}];
+      })})) } };
+      return { data: { sheets: tabs() } };
+    },
     values: {
       async get({ range, valueRenderOption }) {
         const tab = /^'([^']+)'!/.exec(range)?.[1];
         const values = structuredClone(tables[tab] || []);
+        if (tab === 'Assignments' && valueRenderOption !== 'FORMULA') for (const row of values.slice(1)) row.forEach((value,i)=>{
+          const match=/^=INDEX\(Raw!([A-Z]+):[A-Z]+,(\d+)\)$/.exec(String(value));
+          if(match){const column=[...match[1]].reduce((n,c)=>n*26+c.charCodeAt(0)-64,0)-1;row[i]=tables.Raw[Number(match[2])-1]?.[column]||'';}
+        });
         if (tab === 'Check-in Morning' && valueRenderOption !== 'FORMULA') {
           if (String(values[1]?.[1] || '').startsWith('=SORT(')) {
             const assignment = tables.Assignments[1];
@@ -516,4 +528,70 @@ test('successful check-in returns verified status and committed audit with only 
   assert.equal(result.participant.pendingMutation, null);
   assert.doesNotMatch(result.participant.issues.join(' '), /unresolved outcome/);
   assert.notEqual(result.participant.version, ready.version);
+});
+
+
+function contactAssignments(f, name='', phone='') {
+ f.tables.Assignments[0].push('Emergency Contact Name','Emergency Contact Number');
+ f.tables.Assignments[1].push(name,phone);
+ return f;
+}
+const contactInput = (p, overrides={}) => ({participantKey:p.participantKey,expectedVersion:p.version,operationId:'contact_operation_123',confirmation:true,emergencyContact:{name:'Fixture Contact',phone:'+44 20 7946 0958'},...overrides});
+
+test('missing emergency contact blocks check-in at the server until a verified contact is saved', async () => {
+ const f=contactAssignments(await fixture().initialize()); f.tables.Raw[1][6]='';f.tables.Raw[1][7]='';
+ let p=await person(f); await f.runtime.set('waivers',p.participantKey,{status:'signed'});p=await person(f);
+ assert.equal(p.emergencyContactMissing,true);assert.equal((await loadAdminCheckIn(f.options)).summary.missingEmergencyContacts,1);
+ await assert.rejects(mutateAdminCheckIn({...f.options,input:input(p)}),{code:'EMERGENCY_CONTACT_REQUIRED'});
+ const before=structuredClone(f.tables);
+ const saved=await saveAdminEmergencyContact({...f.options,input:contactInput(p)});
+ assert.equal(saved.participant.emergencyContactMissing,false);
+ assert.deepEqual(f.tables.Raw[1].slice(6),['Fixture Contact','+44 20 7946 0958']);
+ assert.deepEqual(f.tables.Assignments[1].slice(9),['Fixture Contact','+44 20 7946 0958']);
+ assert.deepEqual(f.tables.Raw[1].slice(0,6),before.Raw[1].slice(0,6));
+ assert.deepEqual(f.tables['Check-in Morning'],before['Check-in Morning']);
+ assert.deepEqual(f.tables['Check-in Keys'],before['Check-in Keys']);
+ assert.equal((await mutateAdminCheckIn({...f.options,input:input(saved.participant)})).participant.checkedIn,true);
+});
+
+test('contact save preserves assignment formulas, phone prefixes and all check-in flags', async () => {
+ const f=contactAssignments(await fixture().initialize(),'=INDEX(Raw!G:G,2)','=INDEX(Raw!H:H,2)');
+ const p=await person(f), form=f.tables.Assignments[1].slice(9), checked=structuredClone(f.tables['Check-in Morning']);
+ const result=await saveAdminEmergencyContact({...f.options,input:contactInput(p,{emergencyContact:{name:'Contact Example',phone:'020 7946 0958'}})});
+ assert.equal(result.participant.emergencyContact.phone,'020 7946 0958');assert.deepEqual(f.tables.Assignments[1].slice(9),form);
+ assert.deepEqual(f.tables['Check-in Morning'],checked);
+ assert.equal(f.writes.at(-1).requests.length,2,'only raw contact inputs are written when assignment lookups exist');
+ const writes=f.writes.length;
+ await saveAdminEmergencyContact({...f.options,input:contactInput(p,{emergencyContact:{name:'Contact Example',phone:'020 7946 0958'}})});
+ assert.equal(f.writes.length,writes,'same operation is idempotent');
+ assert.doesNotMatch(JSON.stringify(await f.runtime.list('operations')),/Contact Example|020 7946/,'audit stores hashes instead of contact details');
+});
+
+test('invalid, stale, foreign-race and unconfirmed contact edits fail without writes', async () => {
+ const f=contactAssignments(await fixture().initialize());const p=await person(f),count=f.writes.length;
+ for(const contact of [{name:'',phone:'2025550199'},{name:'None',phone:'2025550199'},{name:'Sample',phone:'123'},{name:'Sample',phone:'=123456789'},{name:'Sample',phone:2025550199}])
+  await assert.rejects(saveAdminEmergencyContact({...f.options,input:contactInput(p,{emergencyContact:contact})}),{code:'INVALID_CONTACT'});
+ await assert.rejects(saveAdminEmergencyContact({...f.options,input:contactInput(p,{expectedVersion:'old'})}),{code:'STALE_VERSION'});
+ await assert.rejects(saveAdminEmergencyContact({...f.options,input:contactInput(p,{participantKey:'other-race:forged'})}),{code:'ATHLETE_NOT_FOUND'});
+ await assert.rejects(saveAdminEmergencyContact({...f.options,input:contactInput(p,{confirmation:false})}),{code:'CONFIRMATION_REQUIRED'});
+ assert.equal(f.writes.length,count);assert.deepEqual(await f.runtime.list('operations'),[]);
+});
+
+test('contact input formula or missing columns is rejected before creating a pending intent', async () => {
+ const f=contactAssignments(await fixture().initialize());f.tables.Raw[1][6]='=UPPER("contact")';
+ const p=await person(f);await assert.rejects(saveAdminEmergencyContact({...f.options,input:contactInput(p)}),{code:'CONTACT_FORMULA'});
+ assert.deepEqual(await f.runtime.list('operations'),[]);
+ f.tables.Raw[0][6]='Unexpected header';
+ await assert.rejects(saveAdminEmergencyContact({...f.options,input:contactInput(await person(f))}),{code:'CONTACT_SCHEMA'});
+ assert.deepEqual(await f.runtime.list('operations'),[]);
+});
+
+test('an interrupted contact write is reconciled by the same operation without a second write', async () => {
+ const f=contactAssignments(await fixture().initialize());const p=await person(f),cmd=contactInput(p);
+ const original=f.options.sheets.spreadsheets.batchUpdate;let writes=0;
+ f.options.sheets.spreadsheets.batchUpdate=async (...args)=>{writes++;await original(...args);throw new Error('Connection lost after commit');};
+ await assert.rejects(saveAdminEmergencyContact({...f.options,input:cmd}));
+ assert.equal((await f.runtime.get('operations',cmd.operationId)).status,'intent');
+ const result=await saveAdminEmergencyContact({...f.options,input:cmd});
+ assert.equal(result.recovered,true);assert.equal(result.participant.emergencyContactMissing,false);assert.equal(writes,1);
 });
