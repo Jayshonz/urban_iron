@@ -195,7 +195,7 @@
         pending = null; stale = true; fail(error);
         if (error.status === 409) message('This athlete changed on another device. Refreshing; review their status and try again.', true);
       } finally {
-        if (current(id, generation)) { busyKey = ''; renderRoster(); if (stale) await loadRoster(); if (document.activeElement === document.body) focusPerson(person.participantKey, person.checkedIn && action === 'undo' ? 'check' : action === 'check' ? 'undo' : action === 'waiver-signed' || action === 'refresh-details' ? 'check' : 'waiver-signed'); }
+        if (current(id, generation)) { busyKey = ''; renderRoster(); if (stale) await loadRoster(); if (document.activeElement === document.body) focusPerson(person.participantKey, action === 'emergency-contact' ? 'emergency-contact' : person.checkedIn && action === 'undo' ? 'check' : action === 'check' ? 'undo' : action === 'waiver-signed' || action === 'refresh-details' ? 'check' : 'waiver-signed'); }
       }
     }
     function rowAction(event) {
