@@ -212,7 +212,7 @@
           if (inputs.some(input => !input.reportValidity())) return;
           const phone = form.querySelector('[data-ci-contact="phone"]');
           const digits = phone.value.replace(/\D/g, '');
-          if (digits.length < 7 || digits.length > 15 || !/^[+\d() .-]+$/.test(phone.value.trim())) { phone.setCustomValidity('Enter a phone number with 7–15 digits, including the country code when needed.'); phone.reportValidity(); return; }
+          if (digits.length < 7 || digits.length > 15 || !/^[+\d() .-]+$/.test(phone.value.trim().replace(/\s+/g, ' ').replace(/[\u2010-\u2015\u2212]/g, '-'))) { phone.setCustomValidity('Enter a phone number with 7–15 digits, including the country code when needed.'); phone.reportValidity(); return; }
         }
         if (pending) mutate(person, pending.action); return;
       }
